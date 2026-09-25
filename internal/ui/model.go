@@ -50,7 +50,7 @@ type Model struct {
 	userJID  string
 
 	chats           []*db.Chat
-	activeTab       int // 0: Contatos (1 a 1), 1: Grupos, 2: Todos
+	activeTab       int // 0: Contatos (1 a 1), 1: Grupos, 2: Todos, 3: Arquivados
 	selectedChatIdx int
 	activeChat      *db.Chat
 	messages        map[string][]*db.Message
@@ -102,7 +102,7 @@ func NewModel(client *whatsapp.Client, store *db.Store) *Model {
 
 // Init inicializa os comandos iniciais do Bubble Tea
 func (m *Model) Init() tea.Cmd {
-	chats, err := m.store.GetChats()
+	chats, err := m.store.GetAllChats()
 	if err == nil && len(chats) > 0 {
 		m.chats = chats
 		sort.SliceStable(m.chats, func(i, j int) bool {
@@ -111,11 +111,13 @@ func (m *Model) Init() tea.Cmd {
 		m.selectedChatIdx = 0
 		curChats := m.currentChats()
 		if len(curChats) == 0 {
-			contacts, groups := m.tabCounts()
+			contacts, groups, all, archived := m.tabCounts()
 			if contacts == 0 && groups > 0 {
 				m.activeTab = 1
-			} else {
+			} else if all > 0 {
 				m.activeTab = 2
+			} else if archived > 0 {
+				m.activeTab = 3
 			}
 		}
 		return tea.Batch(m.selectChat(0, false), textinput.Blink)
@@ -165,11 +167,13 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.activeChat == nil && len(m.chats) > 0 {
 			curChats := m.currentChats()
 			if len(curChats) == 0 {
-				contacts, groups := m.tabCounts()
+				contacts, groups, all, archived := m.tabCounts()
 				if contacts == 0 && groups > 0 {
 					m.activeTab = 1
-				} else {
+				} else if all > 0 {
 					m.activeTab = 2
+				} else if archived > 0 {
+					m.activeTab = 3
 				}
 			}
 			cmds = append(cmds, m.selectChat(0, false))
@@ -196,45 +200,41 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.handleIncomingMessage(msg.Message)
 
 	case whatsapp.MsgChatArchived:
-		if msg.Archived {
-			// Se o chat foi arquivado, remove da lista de exibição ativa
-			foundIdx := -1
-			for i, c := range m.chats {
+		found := false
+		for _, c := range m.chats {
+			if c.JID == msg.JID {
+				c.IsArchived = msg.Archived
+				found = true
+				break
+			}
+		}
+		if !found {
+			if chat, err := m.store.GetChat(msg.JID); err == nil && chat != nil {
+				chat.IsArchived = msg.Archived
+				if db.HasKnownName(chat.Name, chat.JID) {
+					m.chats = append([]*db.Chat{chat}, m.chats...)
+				}
+			}
+		}
+
+		curChats := m.currentChats()
+		if m.selectedChatIdx >= len(curChats) && len(curChats) > 0 {
+			m.selectedChatIdx = len(curChats) - 1
+		}
+		if m.activeChat != nil && m.activeChat.JID == msg.JID {
+			stillInView := false
+			for _, c := range curChats {
 				if c.JID == msg.JID {
-					foundIdx = i
+					stillInView = true
 					break
 				}
 			}
-			if foundIdx != -1 {
-				m.chats = append(m.chats[:foundIdx], m.chats[foundIdx+1:]...)
-				curChats := m.currentChats()
-				if m.selectedChatIdx >= len(curChats) && len(curChats) > 0 {
-					m.selectedChatIdx = len(curChats) - 1
-				}
-				if m.activeChat != nil && m.activeChat.JID == msg.JID {
-					if len(curChats) > 0 {
-						cmds = append(cmds, m.selectChat(m.selectedChatIdx, false))
-					} else {
-						m.activeChat = nil
-						m.refreshViewport()
-					}
-				}
-			}
-		} else {
-			// Se o chat foi desarquivado, recarrega e insere caso tenha nome conhecido
-			if chat, err := m.store.GetChat(msg.JID); err == nil && chat != nil {
-				chat.IsArchived = false
-				if db.HasKnownName(chat.Name, chat.JID) {
-					alreadyIn := false
-					for _, c := range m.chats {
-						if c.JID == msg.JID {
-							alreadyIn = true
-							break
-						}
-					}
-					if !alreadyIn {
-						m.chats = append([]*db.Chat{chat}, m.chats...)
-					}
+			if !stillInView {
+				if len(curChats) > 0 {
+					cmds = append(cmds, m.selectChat(m.selectedChatIdx, false))
+				} else {
+					m.activeChat = nil
+					m.refreshViewport()
 				}
 			}
 		}
@@ -292,7 +292,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case views.FocusList:
 			switch msg.String() {
 			case "left", "h":
-				m.activeTab = (m.activeTab + 2) % 3
+				m.activeTab = (m.activeTab + 3) % 4
 				m.selectedChatIdx = 0
 				curChats := m.currentChats()
 				if len(curChats) > 0 {
@@ -302,7 +302,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.refreshViewport()
 				}
 			case "right", "l":
-				m.activeTab = (m.activeTab + 1) % 3
+				m.activeTab = (m.activeTab + 1) % 4
 				m.selectedChatIdx = 0
 				curChats := m.currentChats()
 				if len(curChats) > 0 {
@@ -338,6 +338,18 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case "3":
 				if m.activeTab != 2 {
 					m.activeTab = 2
+					m.selectedChatIdx = 0
+					curChats := m.currentChats()
+					if len(curChats) > 0 {
+						cmds = append(cmds, m.selectChat(0, false))
+					} else {
+						m.activeChat = nil
+						m.refreshViewport()
+					}
+				}
+			case "4":
+				if m.activeTab != 3 {
+					m.activeTab = 3
 					m.selectedChatIdx = 0
 					curChats := m.currentChats()
 					if len(curChats) > 0 {
@@ -406,7 +418,7 @@ func (m *Model) View() string {
 		return views.RenderQRView(m.width, m.height, m.qrAscii, m.status)
 	}
 
-	contactCount, groupCount := m.tabCounts()
+	contactCount, groupCount, allCount, archivedCount := m.tabCounts()
 	return views.RenderChatView(
 		m.width,
 		m.height,
@@ -422,6 +434,8 @@ func (m *Model) View() string {
 		m.activeTab,
 		contactCount,
 		groupCount,
+		allCount,
+		archivedCount,
 	)
 }
 
@@ -486,34 +500,51 @@ func (m *Model) updateDimensions() {
 	m.refreshViewport()
 }
 
-// currentChats retorna a lista filtrada de chats com base na aba ativa (0: Contatos, 1: Grupos, 2: Todos)
+// currentChats retorna a lista filtrada de chats com base na aba ativa (0: Contatos, 1: Grupos, 2: Todos, 3: Arquivados)
 func (m *Model) currentChats() []*db.Chat {
-	if m.activeTab == 2 {
-		return m.chats
-	}
 	filtered := make([]*db.Chat, 0, len(m.chats))
 	for _, c := range m.chats {
-		if m.activeTab == 0 && !c.IsGroup {
-			filtered = append(filtered, c)
-		} else if m.activeTab == 1 && c.IsGroup {
-			filtered = append(filtered, c)
+		switch m.activeTab {
+		case 0:
+			if !c.IsArchived && !c.IsGroup {
+				filtered = append(filtered, c)
+			}
+		case 1:
+			if !c.IsArchived && c.IsGroup {
+				filtered = append(filtered, c)
+			}
+		case 2:
+			if !c.IsArchived {
+				filtered = append(filtered, c)
+			}
+		case 3:
+			if c.IsArchived {
+				filtered = append(filtered, c)
+			}
 		}
 	}
 	return filtered
 }
 
-// tabCounts retorna a contagem de chats individuais e chats em grupo
-func (m *Model) tabCounts() (int, int) {
+// tabCounts retorna a contagem de chats individuais ativos, grupos ativos, total ativo e arquivados
+func (m *Model) tabCounts() (int, int, int, int) {
 	contactCount := 0
 	groupCount := 0
+	allCount := 0
+	archivedCount := 0
 	for _, c := range m.chats {
-		if c.IsGroup {
-			groupCount++
+		if c.IsArchived {
+			archivedCount++
 		} else {
-			contactCount++
+			allCount++
+			if c.IsGroup {
+				groupCount++
+			} else {
+				contactCount++
+			}
 		}
 	}
-	return contactCount, groupCount
+	return contactCount, groupCount, allCount, archivedCount
 }
 
 // selectChat seleciona uma conversa da lista e carrega as mensagens de forma assíncrona se necessário
@@ -646,17 +677,16 @@ func (m *Model) updateChatInMemory(chatJID, name, text string, t time.Time, isIn
 		}
 	}
 
-	// Chat novo que ainda não estava na lista ativa
-	// Se for conversa arquivada ou número desconhecido sem nome, NÃO adiciona à lista visível
+	// Chat novo que ainda não estava na lista em memória
+	// Se for número desconhecido sem nome, NÃO adiciona à lista
 	isGroup := strings.HasSuffix(chatJID, "@g.us")
+	isArchived := false
 	if chat, err := m.store.GetChat(chatJID); err == nil && chat != nil {
-		if chat.IsArchived {
-			return
-		}
 		if name == "" || name == "Você" {
 			name = chat.Name
 		}
 		isGroup = chat.IsGroup
+		isArchived = chat.IsArchived
 	}
 	if !db.HasKnownName(name, chatJID) {
 		return
@@ -666,6 +696,7 @@ func (m *Model) updateChatInMemory(chatJID, name, text string, t time.Time, isIn
 		JID:             chatJID,
 		Name:            name,
 		IsGroup:         isGroup,
+		IsArchived:      isArchived,
 		LastMessage:     text,
 		LastMessageTime: t,
 	}
@@ -776,7 +807,9 @@ func (m *Model) handleInputSubmit(inputVal string) tea.Cmd {
 			return nil
 		}
 
-		if foundChat.IsGroup && m.activeTab == 0 {
+		if foundChat.IsArchived {
+			m.activeTab = 3
+		} else if foundChat.IsGroup && m.activeTab == 0 {
 			m.activeTab = 1
 		} else if !foundChat.IsGroup && m.activeTab == 1 {
 			m.activeTab = 0
@@ -790,7 +823,11 @@ func (m *Model) handleInputSubmit(inputVal string) tea.Cmd {
 				return m.selectChat(i, true)
 			}
 		}
-		m.activeTab = 2
+		if foundChat.IsArchived {
+			m.activeTab = 3
+		} else {
+			m.activeTab = 2
+		}
 		curChats = m.currentChats()
 		for i, c := range curChats {
 			if c.JID == foundChat.JID {
@@ -798,6 +835,66 @@ func (m *Model) handleInputSubmit(inputVal string) tea.Cmd {
 				m.status = fmt.Sprintf("Conversa selecionada: %s", foundChat.Name)
 				return m.selectChat(i, true)
 			}
+		}
+		return nil
+	}
+
+	if inputVal == "/archive" || inputVal == "/arquivar" {
+		if m.activeChat == nil {
+			m.status = "Nenhuma conversa selecionada para arquivar"
+			return nil
+		}
+		if m.activeChat.IsArchived {
+			m.status = "Esta conversa já está arquivada"
+			return nil
+		}
+		targetJID, err := types.ParseJID(m.activeChat.JID)
+		if err != nil {
+			m.status = "JID inválido: " + err.Error()
+			return nil
+		}
+		chatName := m.activeChat.Name
+		m.activeChat.IsArchived = true
+		for _, c := range m.chats {
+			if c.JID == m.activeChat.JID {
+				c.IsArchived = true
+				break
+			}
+		}
+		if err := m.client.SetChatArchived(targetJID, true); err != nil {
+			m.status = fmt.Sprintf("Erro ao arquivar %s: %v", chatName, err)
+		} else {
+			m.status = fmt.Sprintf("Conversa '%s' arquivada", chatName)
+		}
+		return nil
+	}
+
+	if inputVal == "/unarchive" || inputVal == "/desarquivar" {
+		if m.activeChat == nil {
+			m.status = "Nenhuma conversa selecionada para desarquivar"
+			return nil
+		}
+		if !m.activeChat.IsArchived {
+			m.status = "Esta conversa não está arquivada"
+			return nil
+		}
+		targetJID, err := types.ParseJID(m.activeChat.JID)
+		if err != nil {
+			m.status = "JID inválido: " + err.Error()
+			return nil
+		}
+		chatName := m.activeChat.Name
+		m.activeChat.IsArchived = false
+		for _, c := range m.chats {
+			if c.JID == m.activeChat.JID {
+				c.IsArchived = false
+				break
+			}
+		}
+		if err := m.client.SetChatArchived(targetJID, false); err != nil {
+			m.status = fmt.Sprintf("Erro ao desarquivar %s: %v", chatName, err)
+		} else {
+			m.status = fmt.Sprintf("Conversa '%s' desarquivada", chatName)
 		}
 		return nil
 	}
@@ -814,7 +911,7 @@ func (m *Model) handleInputSubmit(inputVal string) tea.Cmd {
 	}
 
 	if inputVal == "/help" || inputVal == "/ajuda" || inputVal == "/?" {
-		m.status = "Comandos: /to <núm> <msg> | /find <termo> | /name <novo nome> | /more | /new <núm> | /clear"
+		m.status = "Comandos: /to <núm> <msg> | /find <termo> | /archive | /unarchive | /name <novo nome> | /more | /new <núm> | /clear"
 		return nil
 	}
 

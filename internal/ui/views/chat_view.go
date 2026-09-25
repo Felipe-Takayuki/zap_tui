@@ -32,7 +32,7 @@ func RenderChatView(
 	userName string,
 	userJID string,
 	activeTab int,
-	contactCount, groupCount int,
+	contactCount, groupCount, allCount, archivedCount int,
 ) string {
 	if width < 40 || height < 10 {
 		return "Terminal muito pequeno para exibir a interface do WhatsApp. Por favor, redimensione a janela."
@@ -48,18 +48,18 @@ func RenderChatView(
 		bodyHeight = 6
 	}
 
-	// Largura da barra lateral esquerda (entre 26 e 40 caracteres, aprox. 28% da tela)
-	leftWidth := width * 28 / 100
-	if leftWidth < 26 {
-		leftWidth = 26
+	// Largura da barra lateral esquerda (entre 32 e 46 caracteres, aprox. 30% da tela)
+	leftWidth := width * 30 / 100
+	if leftWidth < 32 {
+		leftWidth = 32
 	}
-	if leftWidth > 40 {
-		leftWidth = 40
+	if leftWidth > 46 {
+		leftWidth = 46
 	}
 	rightWidth := width - leftWidth
 
-	// 1. Barra lateral de chats (com abas de Contatos e Grupos)
-	leftView := components.RenderChatList(chats, selectedChatIdx, leftWidth, bodyHeight, focus == FocusList, activeTab, contactCount, groupCount)
+	// 1. Barra lateral de chats (com abas de Contatos, Grupos, Todos e Arquivados)
+	leftView := components.RenderChatList(chats, selectedChatIdx, leftWidth, bodyHeight, focus == FocusList, activeTab, contactCount, groupCount, allCount, archivedCount)
 
 	// 2. Coluna direita (Chat Ativo)
 	activeName := "Nenhuma conversa selecionada"
@@ -73,6 +73,9 @@ func RenderChatView(
 	}
 
 	rightHeaderContent := "💬 " + activeName
+	if activeChat != nil && activeChat.IsArchived {
+		rightHeaderContent += " [Arquivada]"
+	}
 	if activeJID != "" && activeJID != activeName {
 		rightHeaderContent += " (" + activeJID + ")"
 	}

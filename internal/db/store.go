@@ -351,13 +351,11 @@ func (s *Store) SyncArchivedFromSettings() error {
 	return nil
 }
 
-// GetChats retorna todas as conversas ativas e conhecidas ordenadas rigorosamente pela data da mensagem mais recente
-// (oculta números desconhecidos sem nome, conversas arquivadas e canais de status)
-func (s *Store) GetChats() ([]*Chat, error) {
+func (s *Store) getChatsInternal(whereClause string) ([]*Chat, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	query := `
+	query := fmt.Sprintf(`
 		SELECT 
 			c.jid, 
 			c.name, 
@@ -367,16 +365,16 @@ func (s *Store) GetChats() ([]*Chat, error) {
 			c.is_archived, 
 			c.unread_count
 		FROM local_chats c
-		WHERE c.is_archived = 0
+		WHERE (%s)
 		  AND c.jid != 'status@broadcast'
-		  AND c.jid NOT LIKE '%@broadcast'
-		  AND c.jid NOT LIKE '%@newsletter'
+		  AND c.jid NOT LIKE '%%%%@broadcast'
+		  AND c.jid NOT LIKE '%%%%@newsletter'
 		  AND (
 		      (c.last_message != '' AND c.last_message IS NOT NULL)
 		      OR EXISTS (SELECT 1 FROM local_messages m WHERE m.chat_jid = c.jid AND m.text != '')
 		  )
 		ORDER BY effective_time DESC
-	`
+	`, whereClause)
 	rows, err := s.db.Query(query)
 	if err != nil {
 		return nil, err
@@ -397,6 +395,22 @@ func (s *Store) GetChats() ([]*Chat, error) {
 		}
 	}
 	return chats, nil
+}
+
+// GetChats retorna todas as conversas ativas e conhecidas ordenadas rigorosamente pela data da mensagem mais recente
+// (oculta números desconhecidos sem nome, conversas arquivadas e canais de status)
+func (s *Store) GetChats() ([]*Chat, error) {
+	return s.getChatsInternal("c.is_archived = 0")
+}
+
+// GetArchivedChats retorna todas as conversas arquivadas e conhecidas ordenadas pela data da mensagem mais recente
+func (s *Store) GetArchivedChats() ([]*Chat, error) {
+	return s.getChatsInternal("c.is_archived = 1")
+}
+
+// GetAllChats retorna todas as conversas conhecidas (ativas e arquivadas) ordenadas pela data da mensagem mais recente
+func (s *Store) GetAllChats() ([]*Chat, error) {
+	return s.getChatsInternal("1=1")
 }
 
 func parseSQLiteTime(v any) time.Time {

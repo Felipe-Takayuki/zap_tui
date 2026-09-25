@@ -114,7 +114,7 @@ go build -o zap_tui ./cmd/zap_tui
 ## ✨ Recursos e Funcionalidades
 
 - **🗂️ Abas na Barra Lateral**:
-  - Filtre rapidamente entre **Contatos** (1 a 1), **Grupos** e **Todos** com contadores numéricos atualizados dinamicamente.
+  - Filtre rapidamente entre **Contatos** (1 a 1), **Grupos**, **Todos** e **Arquivados** com contadores numéricos atualizados dinamicamente.
 - **💬 Visual Idêntico ao WhatsApp Web**:
   - Balões de conversa compactos e dimensionados dinamicamente ao redor do texto.
   - Mensagens enviadas em verde escuro (`#005C4B`) à direita e mensagens recebidas em ardósia escuro (`#202C33`) à esquerda.
@@ -123,8 +123,8 @@ go build -o zap_tui ./cmd/zap_tui
   - Separador de datas em chips arredondados centralizados (`Hoje`, `Ontem`, `DD/MM/AAAA`).
 - **🔗 Unificação Automática de Contatos (`@lid` e `@s.whatsapp.net`)**:
   - O protocolo multi-device do WhatsApp divide identificadores entre LIDs e números de telefone. O ZAP TUI unifica automaticamente todas as mensagens e conversas duplicadas, priorizando o nome salvo da agenda telefônica.
-- **🛡️ Filtragem Inteligente**:
-  - Conversas arquivadas (`is_archived = 1`) e números telefônicos desconhecidos sem nome salvo são automaticamente ocultados da lista ativa, mantendo a barra lateral limpa.
+- **🛡️ Filtragem Inteligente e Arquivamento**:
+  - Conversas arquivadas (`is_archived = 1`) são organizadas em uma aba dedicada (**Arquivados**) e ocultadas das abas ativas, enquanto números desconhecidos sem nome salvo permanecem filtrados.
 - **⚡ Cache e Concorrência Thread-Safe**:
   - Otimizações de renderização in-memory a 60 FPS, transações atômicas com SQLite WAL e carregamento assíncrono de histórico.
 
@@ -137,8 +137,8 @@ go build -o zap_tui ./cmd/zap_tui
 |---|---|
 | `Tab` | Alterna o foco sequencialmente: **Lista de Conversas** ➔ **Campo de Mensagem** ➔ **Histórico** |
 | `Shift + Tab` | Alterna o foco na ordem inversa |
-| `←` / `→` ou `h` / `l` | Alterna entre as abas (**Contatos**, **Grupos**, **Todos**) |
-| `1`, `2`, `3` | Pula diretamente para a aba **1: Contatos**, **2: Grupos** ou **3: Todos** |
+| `←` / `→` ou `h` / `l` | Alterna entre as 4 abas (**Contatos**, **Grupos**, **Todos**, **Arquivados**) |
+| `1`, `2`, `3`, `4` | Pula diretamente para a aba **1: Contatos**, **2: Grupos**, **3: Todos** ou **4: Arquivados** |
 | `↑` / `↓` ou `k` / `j` | Navega entre as conversas (na lista) ou rola o histórico (nas mensagens) |
 | `Enter` | Na lista: abre a conversa selecionada. No campo de texto: envia a mensagem ou comando |
 | `Esc` | Retorna o foco diretamente para a lista de conversas |
@@ -147,7 +147,9 @@ go build -o zap_tui ./cmd/zap_tui
 ### Comandos de Texto (Slash Commands)
 | Comando | Descrição | Exemplo |
 |---|---|---|
-| `/find <termo>` ou `/s <termo>` | Busca e seleciona instantaneamente um contato ou grupo pelo nome ou número | `/find João` ou `/s Dev` |
+| `/find <termo>` ou `/s <termo>` | Busca e seleciona instantaneamente um contato ou grupo pelo nome ou número (muda de aba se necessário) | `/find João` ou `/s Dev` |
+| `/archive` ou `/arquivar` | Arquiva a conversa ativa no terminal e sincroniza com o WhatsApp | `/archive` |
+| `/unarchive` ou `/desarquivar` | Desarquiva a conversa ativa no terminal e sincroniza com o WhatsApp | `/unarchive` |
 | `/to <número> <mensagem>` | Envia mensagem diretamente para qualquer número com DDI e DDD | `/to 5511999998888 Olá!` |
 | `/new <número> [nome]` | Inicia ou abre uma conversa com o número informado | `/new 5511988887777 Maria` |
 | `/name <novo nome>` | Define um apelido/nome personalizado para a conversa ativa | `/name Paul Fatec` |

@@ -11,14 +11,14 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
-// RenderChatList renderiza a coluna lateral esquerda com as abas de Contatos e Grupos e as conversas
+// RenderChatList renderiza a coluna lateral esquerda com as abas de Contatos, Grupos, Todos e Arquivados
 func RenderChatList(
 	chats []*db.Chat,
 	selectedIdx int,
 	width, height int,
 	focused bool,
 	activeTab int,
-	contactCount, groupCount int,
+	contactCount, groupCount, allCount, archivedCount int,
 ) string {
 	innerW := width - 2
 	innerH := height - 2
@@ -32,34 +32,46 @@ func RenderChatList(
 	tab0Text := "Contatos"
 	tab1Text := "Grupos"
 	tab2Text := "Todos"
+	tab3Text := "Arquivados"
 
-	if innerW >= 34 {
+	if innerW >= 48 {
 		tab0Text = fmt.Sprintf("Contatos (%d)", contactCount)
 		tab1Text = fmt.Sprintf("Grupos (%d)", groupCount)
+		tab2Text = fmt.Sprintf("Todos (%d)", allCount)
+		tab3Text = fmt.Sprintf("Arq. (%d)", archivedCount)
+	} else if innerW < 36 {
+		tab0Text = "Cont."
+		tab1Text = "Grup."
+		tab2Text = "Todos"
+		tab3Text = "Arq."
+	} else if innerW < 40 {
+		tab3Text = "Arq."
 	}
 
-	var tab0, tab1, tab2 string
+	var tab0, tab1, tab2, tab3 string
 	if activeTab == 0 {
 		tab0 = styles.TabActiveStyle.Render(tab0Text)
 		tab1 = styles.TabInactiveStyle.Render(tab1Text)
 		tab2 = styles.TabInactiveStyle.Render(tab2Text)
+		tab3 = styles.TabInactiveStyle.Render(tab3Text)
 	} else if activeTab == 1 {
 		tab0 = styles.TabInactiveStyle.Render(tab0Text)
 		tab1 = styles.TabActiveStyle.Render(tab1Text)
 		tab2 = styles.TabInactiveStyle.Render(tab2Text)
-	} else {
+		tab3 = styles.TabInactiveStyle.Render(tab3Text)
+	} else if activeTab == 2 {
 		tab0 = styles.TabInactiveStyle.Render(tab0Text)
 		tab1 = styles.TabInactiveStyle.Render(tab1Text)
 		tab2 = styles.TabActiveStyle.Render(tab2Text)
-	}
-
-	var tabBar string
-	if innerW >= 32 {
-		tabBar = lipgloss.JoinHorizontal(lipgloss.Top, tab0, " ", tab1, " ", tab2)
+		tab3 = styles.TabInactiveStyle.Render(tab3Text)
 	} else {
-		tabBar = lipgloss.JoinHorizontal(lipgloss.Top, tab0, " ", tab1)
+		tab0 = styles.TabInactiveStyle.Render(tab0Text)
+		tab1 = styles.TabInactiveStyle.Render(tab1Text)
+		tab2 = styles.TabInactiveStyle.Render(tab2Text)
+		tab3 = styles.TabActiveStyle.Render(tab3Text)
 	}
 
+	tabBar := lipgloss.JoinHorizontal(lipgloss.Top, tab0, " ", tab1, " ", tab2, " ", tab3)
 	tabBarDivider := styles.TabDividerStyle.Render(strings.Repeat("─", innerW))
 	header := lipgloss.JoinVertical(lipgloss.Left, tabBar, tabBarDivider)
 
@@ -68,12 +80,18 @@ func RenderChatList(
 		if activeTab == 1 {
 			emptyMsgText = "Nenhum grupo ativo."
 		} else if activeTab == 2 {
-			emptyMsgText = "Nenhuma conversa encontrada."
+			emptyMsgText = "Nenhuma conversa ativa."
+		} else if activeTab == 3 {
+			emptyMsgText = "Nenhuma conversa arquivada."
+		}
+		emptySub := "Use:\n/to <numero> <msg>\npara iniciar um chat."
+		if activeTab == 3 {
+			emptySub = "Conversas e grupos\narquivados no WhatsApp\naparecerão aqui."
 		}
 		emptyMsg := lipgloss.NewStyle().
 			Foreground(styles.ColorTextMuted).
 			Padding(1, 1).
-			Render(emptyMsgText + "\n\nUse:\n/to <numero> <msg>\npara iniciar um chat.")
+			Render(emptyMsgText + "\n\n" + emptySub)
 
 		content := lipgloss.JoinVertical(lipgloss.Left, header, emptyMsg)
 		style := styles.ChatListPanelStyle
@@ -110,7 +128,7 @@ func RenderChatList(
 		if name == "" {
 			name = chat.JID
 		}
-		if chat.IsGroup && activeTab == 2 {
+		if chat.IsGroup && (activeTab == 2 || activeTab == 3) {
 			name = "👥 " + name
 		}
 

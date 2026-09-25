@@ -11,7 +11,7 @@ func RenderFooter(width int) string {
 	}
 
 	shortcuts := renderKey("[Tab]", "Foco") + "  •  " +
-		renderKey("[←/→]", "Abas") + "  •  " +
+		renderKey("[1-4/←/→]", "Abas") + "  •  " +
 		renderKey("[↑/↓]", "Navegar") + "  •  " +
 		renderKey("[Enter]", "Abrir/Enviar") + "  •  " +
 		renderKey("[Esc]", "Lista") + "  •  " +

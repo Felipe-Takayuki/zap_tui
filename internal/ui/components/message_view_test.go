@@ -133,12 +133,18 @@ func TestRenderChatList(t *testing.T) {
 		},
 	}
 
-	out := RenderChatList(chats, 0, 40, 20, true, 0, 1, 0)
+	out := RenderChatList(chats, 0, 40, 20, true, 0, 1, 0, 1, 0)
 	if !strings.Contains(out, "Contatos") {
 		t.Errorf("esperava aba Contatos na renderização da lista, obteve: %s", out)
 	}
 	if !strings.Contains(out, "Grupos") {
 		t.Errorf("esperava aba Grupos na renderização da lista, obteve: %s", out)
+	}
+	if !strings.Contains(out, "Todos") {
+		t.Errorf("esperava aba Todos na renderização da lista, obteve: %s", out)
+	}
+	if !strings.Contains(out, "Arq") {
+		t.Errorf("esperava aba Arquivados/Arq na renderização da lista, obteve: %s", out)
 	}
 	if !strings.Contains(out, "Alice") {
 		t.Errorf("esperava contato Alice na lista, obteve: %s", out)

@@ -334,6 +334,27 @@ func TestStore_ArchivedAndUnknownNumbers(t *testing.T) {
 		t.Errorf("esperado chat %s, obtido %s", chatKnown.JID, chats[0].JID)
 	}
 
+	// GetArchivedChats deve retornar APENAS o chatArchived
+	archivedChats, err := store.GetArchivedChats()
+	if err != nil {
+		t.Fatalf("GetArchivedChats falhou: %v", err)
+	}
+	if len(archivedChats) != 1 {
+		t.Fatalf("esperado exatamente 1 chat arquivado, obtido %d", len(archivedChats))
+	}
+	if archivedChats[0].JID != chatArchived.JID {
+		t.Errorf("esperado chat arquivado %s, obtido %s", chatArchived.JID, archivedChats[0].JID)
+	}
+
+	// GetAllChats deve retornar chatKnown e chatArchived (ocultando ainda status, newsletter e desconhecidos)
+	allChats, err := store.GetAllChats()
+	if err != nil {
+		t.Fatalf("GetAllChats falhou: %v", err)
+	}
+	if len(allChats) != 2 {
+		t.Fatalf("esperado exatamente 2 chats conhecidos (ativo + arquivado), obtido %d", len(allChats))
+	}
+
 	// Ao desarquivar chatArchived, ele deve passar a aparecer
 	if err := store.UpdateChatArchived(chatArchived.JID, false); err != nil {
 		t.Fatalf("falha ao desarquivar: %v", err)

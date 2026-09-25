@@ -8,6 +8,8 @@ import (
 
 	"zap_tui/internal/db"
 	"zap_tui/internal/whatsapp"
+
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 func setupTestModel(t *testing.T) (*Model, *db.Store, func()) {
@@ -113,5 +115,141 @@ func TestModel_Commands(t *testing.T) {
 	}
 	if m.status != "Carregando mensagens anteriores..." {
 		t.Errorf("esperava status carregando, obteve: %s", m.status)
+	}
+}
+
+func TestModel_ArchivedTabAndCommands(t *testing.T) {
+	m, store, cleanup := setupTestModel(t)
+	defer cleanup()
+
+	cActive := &db.Chat{
+		JID:             "5511999990001@s.whatsapp.net",
+		Name:            "Alice",
+		IsGroup:         false,
+		IsArchived:      false,
+		LastMessage:     "Oi!",
+		LastMessageTime: time.Now(),
+	}
+	gActive := &db.Chat{
+		JID:             "1234567890@g.us",
+		Name:            "Dev Team",
+		IsGroup:         true,
+		IsArchived:      false,
+		LastMessage:     "Reunião",
+		LastMessageTime: time.Now().Add(-1 * time.Minute),
+	}
+	gArchived := &db.Chat{
+		JID:             "9876543210@g.us",
+		Name:            "Old Project",
+		IsGroup:         true,
+		IsArchived:      true,
+		LastMessage:     "Projeto finalizado",
+		LastMessageTime: time.Now().Add(-2 * time.Minute),
+	}
+	cArchived := &db.Chat{
+		JID:             "5511999990002@s.whatsapp.net",
+		Name:            "Bob Former",
+		IsGroup:         false,
+		IsArchived:      true,
+		LastMessage:     "Até logo",
+		LastMessageTime: time.Now().Add(-3 * time.Minute),
+	}
+
+	_ = store.UpsertChat(cActive)
+	_ = store.UpsertChat(gActive)
+	_ = store.UpsertChat(gArchived)
+	_ = store.UpsertChat(cArchived)
+
+	m.chats = []*db.Chat{cActive, gActive, gArchived, cArchived}
+
+	// 1. Verificar contagem de abas
+	contacts, groups, all, archived := m.tabCounts()
+	if contacts != 1 || groups != 1 || all != 2 || archived != 2 {
+		t.Fatalf("contagens incorretas: contacts=%d, groups=%d, all=%d, archived=%d", contacts, groups, all, archived)
+	}
+
+	// 2. Verificar filtragem de currentChats por aba
+	m.activeTab = 0 // Contatos
+	if chats := m.currentChats(); len(chats) != 1 || chats[0].Name != "Alice" {
+		t.Errorf("aba Contatos esperava apenas Alice, obteve %d chats", len(chats))
+	}
+
+	m.activeTab = 1 // Grupos
+	if chats := m.currentChats(); len(chats) != 1 || chats[0].Name != "Dev Team" {
+		t.Errorf("aba Grupos esperava apenas Dev Team, obteve %d chats", len(chats))
+	}
+
+	m.activeTab = 2 // Todos ativos
+	if chats := m.currentChats(); len(chats) != 2 {
+		t.Errorf("aba Todos esperava 2 chats ativos, obteve %d", len(chats))
+	}
+
+	m.activeTab = 3 // Arquivados
+	if chats := m.currentChats(); len(chats) != 2 {
+		t.Errorf("aba Arquivados esperava 2 chats arquivados, obteve %d", len(chats))
+	}
+
+	// 3. Testar comando /find para chat arquivado -> deve mudar automaticamente para aba 3
+	_ = m.handleInputSubmit("/find Bob")
+	if m.activeChat == nil || m.activeChat.Name != "Bob Former" {
+		t.Fatalf("esperava selecionar 'Bob Former', obteve %v", m.activeChat)
+	}
+	if m.activeTab != 3 {
+		t.Errorf("esperava que a busca por chat arquivado selecionasse a aba 3, obteve %d", m.activeTab)
+	}
+
+	// 4. Testar /unarchive
+	_ = m.handleInputSubmit("/unarchive")
+	if m.activeChat.IsArchived {
+		t.Errorf("esperava que chat estivesse desarquivado")
+	}
+	if !strings.Contains(m.status, "desarquivada") {
+		t.Errorf("status inesperado após desarquivar: %s", m.status)
+	}
+
+	// 5. Testar /archive
+	_ = m.handleInputSubmit("/archive")
+	if !m.activeChat.IsArchived {
+		t.Errorf("esperava que chat estivesse arquivado")
+	}
+	if !strings.Contains(m.status, "arquivada") {
+		t.Errorf("status inesperado após arquivar: %s", m.status)
+	}
+
+	// 6. Testar navegação de abas no teclado
+	m.focus = 0 // FocusList
+	// Pressionar tecla 4
+	m.Update(mockKey("4"))
+	if m.activeTab != 3 {
+		t.Errorf("tecla '4' esperava aba 3, obteve %d", m.activeTab)
+	}
+
+	// Navegar para a direita com 'right': 3 -> 0
+	m.Update(mockKey("right"))
+	if m.activeTab != 0 {
+		t.Errorf("seta direita a partir da aba 3 esperava aba 0, obteve %d", m.activeTab)
+	}
+
+	// Navegar para a esquerda com 'left': 0 -> 3
+	m.Update(mockKey("left"))
+	if m.activeTab != 3 {
+		t.Errorf("seta esquerda a partir da aba 0 esperava aba 3, obteve %d", m.activeTab)
+	}
+}
+
+func mockKey(s string) tea.KeyMsg {
+	switch s {
+	case "right":
+		return tea.KeyMsg{Type: tea.KeyRight}
+	case "left":
+		return tea.KeyMsg{Type: tea.KeyLeft}
+	case "up":
+		return tea.KeyMsg{Type: tea.KeyUp}
+	case "down":
+		return tea.KeyMsg{Type: tea.KeyDown}
+	case "enter":
+		return tea.KeyMsg{Type: tea.KeyEnter}
+	default:
+		return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)}
 	}
 }

@@ -271,7 +271,7 @@ func (c *Client) syncInitialData() {
 	// 3. Re-consolida e emite lista atualizada de conversas locais filtradas e ordenadas
 	_ = c.store.ConsolidateLIDChats()
 	_ = c.store.SyncChatTimestamps()
-	chats, err := c.store.GetChats()
+	chats, err := c.store.GetAllChats()
 	if err == nil && len(chats) > 0 {
 		c.dispatch(MsgChatsLoaded{Chats: chats})
 	}
@@ -411,7 +411,7 @@ func (c *Client) handleHistorySync(sync *waHistorySync.HistorySync) {
 	_ = c.store.SyncChatTimestamps()
 
 	// Recarrega conversas para a UI
-	chats, err := c.store.GetChats()
+	chats, err := c.store.GetAllChats()
 	if err == nil {
 		c.dispatch(MsgChatsLoaded{Chats: chats})
 	}
@@ -641,4 +641,20 @@ func (c *Client) ResolveContactName(jid types.JID) string {
 	}
 
 	return jid.User
+}
+
+// SetChatArchived arquiva ou desarquiva uma conversa localmente e no WhatsApp
+func (c *Client) SetChatArchived(targetJID types.JID, archive bool) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	targetStr := c.store.CanonicalizeJID(targetJID.String())
+	_ = c.store.UpdateChatArchived(targetStr, archive)
+	c.dispatch(MsgChatArchived{JID: targetStr, Archived: archive})
+
+	if c.cli != nil && c.connected {
+		patch := appstate.BuildArchive(targetJID, archive, time.Time{}, nil)
+		return c.cli.SendAppState(ctx, patch)
+	}
+	return nil
 }
