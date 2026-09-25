@@ -10,12 +10,27 @@ func RenderFooter(width int) string {
 		return styles.ShortcutKeyStyle.Render(key) + " " + desc
 	}
 
-	shortcuts := renderKey("[Tab]", "Foco") + "  •  " +
-		renderKey("[1-4/←/→]", "Abas") + "  •  " +
-		renderKey("[↑/↓]", "Navegar") + "  •  " +
-		renderKey("[Enter]", "Abrir/Enviar") + "  •  " +
-		renderKey("[Esc]", "Lista") + "  •  " +
-		renderKey("[Ctrl+C]", "Sair")
+	var shortcuts string
+	if width >= 110 {
+		shortcuts = renderKey("[Tab]", "Foco") + "  •  " +
+			renderKey("[1-4/←/→]", "Abas") + "  •  " +
+			renderKey("[↑/↓]", "Navegar") + "  •  " +
+			renderKey("[Enter]", "Abrir/Enviar") + "  •  " +
+			renderKey("[Esc]", "Lista") + "  •  " +
+			renderKey("[Ctrl+C]", "Sair")
+	} else if width >= 75 {
+		shortcuts = renderKey("[Tab]", "Foco") + "  •  " +
+			renderKey("[1-4]", "Abas") + "  •  " +
+			renderKey("[↑↓]", "Nav") + "  •  " +
+			renderKey("[↵]", "Abrir") + "  •  " +
+			renderKey("[Esc]", "Lista") + "  •  " +
+			renderKey("[^C]", "Sair")
+	} else {
+		shortcuts = renderKey("[Tab]", "Foco") + " • " +
+			renderKey("[1-4]", "Abas") + " • " +
+			renderKey("[↵]", "Abrir") + " • " +
+			renderKey("[^C]", "Sair")
+	}
 
-	return styles.FooterStyle.Width(width - 2).Render(shortcuts)
+	return styles.FooterStyle.Width(width - 2).Height(1).MaxHeight(2).Render(shortcuts)
 }

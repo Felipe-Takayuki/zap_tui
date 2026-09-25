@@ -468,34 +468,11 @@ func (m *Model) cycleFocus(delta int) {
 }
 
 func (m *Model) updateDimensions() {
-	headerHeight := 2
-	footerHeight := 2
-	bodyHeight := m.height - headerHeight - footerHeight
-	if bodyHeight < 6 {
-		bodyHeight = 6
-	}
+	layout := views.ComputeLayout(m.width, m.height)
 
-	leftWidth := m.width * 28 / 100
-	if leftWidth < 26 {
-		leftWidth = 26
-	}
-	if leftWidth > 40 {
-		leftWidth = 40
-	}
-	rightWidth := m.width - leftWidth
-
-	vpHeight := bodyHeight - 6
-	if vpHeight < 2 {
-		vpHeight = 2
-	}
-	vpWidth := rightWidth - 4
-	if vpWidth < 10 {
-		vpWidth = 10
-	}
-
-	m.vp.Width = vpWidth
-	m.vp.Height = vpHeight
-	m.input.Width = vpWidth - 4
+	m.vp.Width = layout.VpWidth
+	m.vp.Height = layout.VpHeight
+	m.input.Width = layout.VpWidth - 4
 
 	m.refreshViewport()
 }

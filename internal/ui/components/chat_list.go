@@ -98,7 +98,7 @@ func RenderChatList(
 		if focused {
 			style = styles.ChatListPanelFocusStyle
 		}
-		return style.Width(innerW).Height(innerH).Render(content)
+		return style.Width(innerW).Height(innerH).MaxHeight(height).Render(content)
 	}
 
 	headerHeight := lipgloss.Height(header)
@@ -197,5 +197,5 @@ func RenderChatList(
 	if focused {
 		style = styles.ChatListPanelFocusStyle
 	}
-	return style.Width(innerW).Height(innerH).Render(content)
+	return style.Width(innerW).Height(innerH).MaxHeight(height).Render(content)
 }

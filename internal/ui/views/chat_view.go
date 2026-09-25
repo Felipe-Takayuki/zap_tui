@@ -38,28 +38,13 @@ func RenderChatView(
 		return "Terminal muito pequeno para exibir a interface do WhatsApp. Por favor, redimensione a janela."
 	}
 
+	layout := ComputeLayout(width, height)
+
 	header := components.RenderHeader(width, status, userName, userJID)
 	footer := components.RenderFooter(width)
 
-	headerHeight := lipgloss.Height(header)
-	footerHeight := lipgloss.Height(footer)
-	bodyHeight := height - headerHeight - footerHeight
-	if bodyHeight < 6 {
-		bodyHeight = 6
-	}
-
-	// Largura da barra lateral esquerda (entre 32 e 46 caracteres, aprox. 30% da tela)
-	leftWidth := width * 30 / 100
-	if leftWidth < 32 {
-		leftWidth = 32
-	}
-	if leftWidth > 46 {
-		leftWidth = 46
-	}
-	rightWidth := width - leftWidth
-
 	// 1. Barra lateral de chats (com abas de Contatos, Grupos, Todos e Arquivados)
-	leftView := components.RenderChatList(chats, selectedChatIdx, leftWidth, bodyHeight, focus == FocusList, activeTab, contactCount, groupCount, allCount, archivedCount)
+	leftView := components.RenderChatList(chats, selectedChatIdx, layout.LeftWidth, layout.BodyHeight, focus == FocusList, activeTab, contactCount, groupCount, allCount, archivedCount)
 
 	// 2. Coluna direita (Chat Ativo)
 	activeName := "Nenhuma conversa selecionada"
@@ -79,7 +64,7 @@ func RenderChatView(
 	if activeJID != "" && activeJID != activeName {
 		rightHeaderContent += " (" + activeJID + ")"
 	}
-	rightHeader := styles.ChatViewHeaderStyle.Width(rightWidth - 4).Render(rightHeaderContent)
+	rightHeader := styles.ChatViewHeaderStyle.Width(layout.RightWidth - 4).Height(1).MaxHeight(2).Render(rightHeaderContent)
 
 	// Viewport com as mensagens
 	vpView := vp.View()
@@ -89,7 +74,7 @@ func RenderChatView(
 	if focus == FocusInput {
 		inputStyle = styles.InputContainerFocusStyle
 	}
-	inputBox := inputStyle.Width(rightWidth - 4).Render(input.View())
+	inputBox := inputStyle.Width(layout.RightWidth - 4).Height(1).MaxHeight(3).Render(input.View())
 
 	// Painel direito montado
 	rightBodyContent := lipgloss.JoinVertical(lipgloss.Left, rightHeader, vpView, inputBox)
@@ -97,7 +82,7 @@ func RenderChatView(
 	if focus == FocusMessages {
 		rightPanelStyle = styles.ChatViewPanelFocusStyle
 	}
-	rightView := rightPanelStyle.Width(rightWidth - 2).Height(bodyHeight - 2).Render(rightBodyContent)
+	rightView := rightPanelStyle.Width(layout.RightWidth - 2).Height(layout.BodyHeight - 2).MaxHeight(layout.BodyHeight).Render(rightBodyContent)
 
 	// Junção de colunas horizontalmente
 	body := lipgloss.JoinHorizontal(lipgloss.Top, leftView, rightView)
