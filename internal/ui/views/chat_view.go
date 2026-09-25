@@ -31,6 +31,8 @@ func RenderChatView(
 	status string,
 	userName string,
 	userJID string,
+	activeTab int,
+	contactCount, groupCount int,
 ) string {
 	if width < 40 || height < 10 {
 		return "Terminal muito pequeno para exibir a interface do WhatsApp. Por favor, redimensione a janela."
@@ -56,8 +58,8 @@ func RenderChatView(
 	}
 	rightWidth := width - leftWidth
 
-	// 1. Barra lateral de chats
-	leftView := components.RenderChatList(chats, selectedChatIdx, leftWidth, bodyHeight, focus == FocusList)
+	// 1. Barra lateral de chats (com abas de Contatos e Grupos)
+	leftView := components.RenderChatList(chats, selectedChatIdx, leftWidth, bodyHeight, focus == FocusList, activeTab, contactCount, groupCount)
 
 	// 2. Coluna direita (Chat Ativo)
 	activeName := "Nenhuma conversa selecionada"

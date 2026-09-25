@@ -11,8 +11,15 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
-// RenderChatList renderiza a coluna lateral esquerda com as conversas
-func RenderChatList(chats []*db.Chat, selectedIdx int, width, height int, focused bool) string {
+// RenderChatList renderiza a coluna lateral esquerda com as abas de Contatos e Grupos e as conversas
+func RenderChatList(
+	chats []*db.Chat,
+	selectedIdx int,
+	width, height int,
+	focused bool,
+	activeTab int,
+	contactCount, groupCount int,
+) string {
 	innerW := width - 2
 	innerH := height - 2
 	if innerW < 10 {
@@ -22,14 +29,52 @@ func RenderChatList(chats []*db.Chat, selectedIdx int, width, height int, focuse
 		innerH = 4
 	}
 
-	header := styles.ChatListHeaderStyle.Render("CONVERSAS")
+	tab0Text := "Contatos"
+	tab1Text := "Grupos"
+	tab2Text := "Todos"
+
+	if innerW >= 34 {
+		tab0Text = fmt.Sprintf("Contatos (%d)", contactCount)
+		tab1Text = fmt.Sprintf("Grupos (%d)", groupCount)
+	}
+
+	var tab0, tab1, tab2 string
+	if activeTab == 0 {
+		tab0 = styles.TabActiveStyle.Render(tab0Text)
+		tab1 = styles.TabInactiveStyle.Render(tab1Text)
+		tab2 = styles.TabInactiveStyle.Render(tab2Text)
+	} else if activeTab == 1 {
+		tab0 = styles.TabInactiveStyle.Render(tab0Text)
+		tab1 = styles.TabActiveStyle.Render(tab1Text)
+		tab2 = styles.TabInactiveStyle.Render(tab2Text)
+	} else {
+		tab0 = styles.TabInactiveStyle.Render(tab0Text)
+		tab1 = styles.TabInactiveStyle.Render(tab1Text)
+		tab2 = styles.TabActiveStyle.Render(tab2Text)
+	}
+
+	var tabBar string
+	if innerW >= 32 {
+		tabBar = lipgloss.JoinHorizontal(lipgloss.Top, tab0, " ", tab1, " ", tab2)
+	} else {
+		tabBar = lipgloss.JoinHorizontal(lipgloss.Top, tab0, " ", tab1)
+	}
+
+	tabBarDivider := styles.TabDividerStyle.Render(strings.Repeat("─", innerW))
+	header := lipgloss.JoinVertical(lipgloss.Left, tabBar, tabBarDivider)
 
 	if len(chats) == 0 {
+		emptyMsgText := "Nenhum contato com mensagem."
+		if activeTab == 1 {
+			emptyMsgText = "Nenhum grupo ativo."
+		} else if activeTab == 2 {
+			emptyMsgText = "Nenhuma conversa encontrada."
+		}
 		emptyMsg := lipgloss.NewStyle().
 			Foreground(styles.ColorTextMuted).
 			Padding(1, 1).
-			Render("Nenhuma conversa ainda.\n\nUse:\n/to <numero> <msg>\npara iniciar um chat.")
-		
+			Render(emptyMsgText + "\n\nUse:\n/to <numero> <msg>\npara iniciar um chat.")
+
 		content := lipgloss.JoinVertical(lipgloss.Left, header, emptyMsg)
 		style := styles.ChatListPanelStyle
 		if focused {
@@ -38,8 +83,10 @@ func RenderChatList(chats []*db.Chat, selectedIdx int, width, height int, focuse
 		return style.Width(innerW).Height(innerH).Render(content)
 	}
 
+	headerHeight := lipgloss.Height(header)
+	availableListH := innerH - headerHeight
 	// Cada item de chat consome 2 linhas na interface
-	itemsPerPage := (innerH - 2) / 2
+	itemsPerPage := availableListH / 2
 	if itemsPerPage < 1 {
 		itemsPerPage = 1
 	}
@@ -62,6 +109,9 @@ func RenderChatList(chats []*db.Chat, selectedIdx int, width, height int, focuse
 		name := chat.Name
 		if name == "" {
 			name = chat.JID
+		}
+		if chat.IsGroup && activeTab == 2 {
+			name = "👥 " + name
 		}
 
 		timeStr := ""

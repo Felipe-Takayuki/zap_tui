@@ -107,7 +107,35 @@ var (
 				BorderForeground(ColorBorder).
 				Padding(0, 1)
 
-	// Balões de Mensagens
+	// Estilos de Abas da Barra Lateral (Contatos vs Grupos)
+	TabActiveStyle = lipgloss.NewStyle().
+			Bold(true).
+			Foreground(lipgloss.Color("#FFFFFF")).
+			Background(ColorDarkTeal).
+			Padding(0, 1)
+
+	TabInactiveStyle = lipgloss.NewStyle().
+				Foreground(ColorTextMuted).
+				Padding(0, 1)
+
+	TabDividerStyle = lipgloss.NewStyle().
+			Foreground(ColorBorder)
+
+	// Balões de Mensagens e Separação por Contato
+	ContactHeaderStyle = lipgloss.NewStyle().
+				Bold(true).
+				Foreground(ColorWhatsAppGreen)
+
+	YouHeaderStyle = lipgloss.NewStyle().
+			Bold(true).
+			Foreground(ColorTeal)
+
+	DateDividerStyle = lipgloss.NewStyle().
+				Foreground(ColorTextMuted).
+				Bold(true).
+				Align(lipgloss.Center).
+				MarginBottom(1)
+
 	SentMessageBubble = lipgloss.NewStyle().
 				Background(ColorSentBubble).
 				Foreground(ColorTextPrimary).

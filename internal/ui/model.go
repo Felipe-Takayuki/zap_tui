@@ -49,6 +49,7 @@ type Model struct {
 	userJID  string
 
 	chats           []*db.Chat
+	activeTab       int // 0: Contatos (1 a 1), 1: Grupos, 2: Todos
 	selectedChatIdx int
 	activeChat      *db.Chat
 	messages        map[string][]*db.Message
@@ -104,6 +105,15 @@ func (m *Model) Init() tea.Cmd {
 	if err == nil && len(chats) > 0 {
 		m.chats = chats
 		m.selectedChatIdx = 0
+		curChats := m.currentChats()
+		if len(curChats) == 0 {
+			contacts, groups := m.tabCounts()
+			if contacts == 0 && groups > 0 {
+				m.activeTab = 1
+			} else {
+				m.activeTab = 2
+			}
+		}
 		return tea.Batch(m.selectChat(0, false), textinput.Blink)
 	}
 
@@ -146,6 +156,15 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case whatsapp.MsgChatsLoaded:
 		m.chats = msg.Chats
 		if m.activeChat == nil && len(m.chats) > 0 {
+			curChats := m.currentChats()
+			if len(curChats) == 0 {
+				contacts, groups := m.tabCounts()
+				if contacts == 0 && groups > 0 {
+					m.activeTab = 1
+				} else {
+					m.activeTab = 2
+				}
+			}
 			cmds = append(cmds, m.selectChat(0, false))
 		}
 
@@ -172,11 +191,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			if foundIdx != -1 {
 				m.chats = append(m.chats[:foundIdx], m.chats[foundIdx+1:]...)
-				if m.selectedChatIdx >= len(m.chats) && len(m.chats) > 0 {
-					m.selectedChatIdx = len(m.chats) - 1
+				curChats := m.currentChats()
+				if m.selectedChatIdx >= len(curChats) && len(curChats) > 0 {
+					m.selectedChatIdx = len(curChats) - 1
 				}
 				if m.activeChat != nil && m.activeChat.JID == msg.JID {
-					if len(m.chats) > 0 {
+					if len(curChats) > 0 {
 						cmds = append(cmds, m.selectChat(m.selectedChatIdx, false))
 					} else {
 						m.activeChat = nil
@@ -252,6 +272,62 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		switch m.focus {
 		case views.FocusList:
 			switch msg.String() {
+			case "left", "h":
+				m.activeTab = (m.activeTab + 2) % 3
+				m.selectedChatIdx = 0
+				curChats := m.currentChats()
+				if len(curChats) > 0 {
+					cmds = append(cmds, m.selectChat(0, false))
+				} else {
+					m.activeChat = nil
+					m.refreshViewport()
+				}
+			case "right", "l":
+				m.activeTab = (m.activeTab + 1) % 3
+				m.selectedChatIdx = 0
+				curChats := m.currentChats()
+				if len(curChats) > 0 {
+					cmds = append(cmds, m.selectChat(0, false))
+				} else {
+					m.activeChat = nil
+					m.refreshViewport()
+				}
+			case "1":
+				if m.activeTab != 0 {
+					m.activeTab = 0
+					m.selectedChatIdx = 0
+					curChats := m.currentChats()
+					if len(curChats) > 0 {
+						cmds = append(cmds, m.selectChat(0, false))
+					} else {
+						m.activeChat = nil
+						m.refreshViewport()
+					}
+				}
+			case "2":
+				if m.activeTab != 1 {
+					m.activeTab = 1
+					m.selectedChatIdx = 0
+					curChats := m.currentChats()
+					if len(curChats) > 0 {
+						cmds = append(cmds, m.selectChat(0, false))
+					} else {
+						m.activeChat = nil
+						m.refreshViewport()
+					}
+				}
+			case "3":
+				if m.activeTab != 2 {
+					m.activeTab = 2
+					m.selectedChatIdx = 0
+					curChats := m.currentChats()
+					if len(curChats) > 0 {
+						cmds = append(cmds, m.selectChat(0, false))
+					} else {
+						m.activeChat = nil
+						m.refreshViewport()
+					}
+				}
 			case "up", "k":
 				if m.selectedChatIdx > 0 {
 					m.selectedChatIdx--
@@ -261,7 +337,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					}
 				}
 			case "down", "j":
-				if m.selectedChatIdx < len(m.chats)-1 {
+				curChats := m.currentChats()
+				if m.selectedChatIdx < len(curChats)-1 {
 					m.selectedChatIdx++
 					loadCmd := m.selectChat(m.selectedChatIdx, false)
 					if loadCmd != nil {
@@ -269,12 +346,15 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					}
 				}
 			case "enter":
-				loadCmd := m.selectChat(m.selectedChatIdx, true)
-				if loadCmd != nil {
-					cmds = append(cmds, loadCmd)
+				curChats := m.currentChats()
+				if len(curChats) > 0 {
+					loadCmd := m.selectChat(m.selectedChatIdx, true)
+					if loadCmd != nil {
+						cmds = append(cmds, loadCmd)
+					}
+					m.focus = views.FocusInput
+					cmds = append(cmds, m.input.Focus())
 				}
-				m.focus = views.FocusInput
-				cmds = append(cmds, m.input.Focus())
 			}
 
 		case views.FocusMessages:
@@ -307,10 +387,11 @@ func (m *Model) View() string {
 		return views.RenderQRView(m.width, m.height, m.qrAscii, m.status)
 	}
 
+	contactCount, groupCount := m.tabCounts()
 	return views.RenderChatView(
 		m.width,
 		m.height,
-		m.chats,
+		m.currentChats(),
 		m.selectedChatIdx,
 		m.activeChat,
 		m.vp,
@@ -319,6 +400,9 @@ func (m *Model) View() string {
 		m.status,
 		m.userName,
 		m.userJID,
+		m.activeTab,
+		contactCount,
+		groupCount,
 	)
 }
 
@@ -383,13 +467,44 @@ func (m *Model) updateDimensions() {
 	m.refreshViewport()
 }
 
+// currentChats retorna a lista filtrada de chats com base na aba ativa (0: Contatos, 1: Grupos, 2: Todos)
+func (m *Model) currentChats() []*db.Chat {
+	if m.activeTab == 2 {
+		return m.chats
+	}
+	filtered := make([]*db.Chat, 0, len(m.chats))
+	for _, c := range m.chats {
+		if m.activeTab == 0 && !c.IsGroup {
+			filtered = append(filtered, c)
+		} else if m.activeTab == 1 && c.IsGroup {
+			filtered = append(filtered, c)
+		}
+	}
+	return filtered
+}
+
+// tabCounts retorna a contagem de chats individuais e chats em grupo
+func (m *Model) tabCounts() (int, int) {
+	contactCount := 0
+	groupCount := 0
+	for _, c := range m.chats {
+		if c.IsGroup {
+			groupCount++
+		} else {
+			contactCount++
+		}
+	}
+	return contactCount, groupCount
+}
+
 // selectChat seleciona uma conversa da lista e carrega as mensagens de forma assíncrona se necessário
 func (m *Model) selectChat(idx int, enterChat bool) tea.Cmd {
-	if idx < 0 || idx >= len(m.chats) {
+	curChats := m.currentChats()
+	if idx < 0 || idx >= len(curChats) {
 		return nil
 	}
 	m.selectedChatIdx = idx
-	m.activeChat = m.chats[idx]
+	m.activeChat = curChats[idx]
 	chatJID := m.activeChat.JID
 
 	if enterChat {
@@ -491,6 +606,7 @@ func (m *Model) updateChatInMemory(chatJID, name, text string, t time.Time, isIn
 
 	// Chat novo que ainda não estava na lista ativa
 	// Se for conversa arquivada ou número desconhecido sem nome, NÃO adiciona à lista visível
+	isGroup := strings.HasSuffix(chatJID, "@g.us")
 	if chat, err := m.store.GetChat(chatJID); err == nil && chat != nil {
 		if chat.IsArchived {
 			return
@@ -498,6 +614,7 @@ func (m *Model) updateChatInMemory(chatJID, name, text string, t time.Time, isIn
 		if name == "" || name == "Você" {
 			name = chat.Name
 		}
+		isGroup = chat.IsGroup
 	}
 	if !db.HasKnownName(name, chatJID) {
 		return
@@ -506,6 +623,7 @@ func (m *Model) updateChatInMemory(chatJID, name, text string, t time.Time, isIn
 	newChat := &db.Chat{
 		JID:             chatJID,
 		Name:            name,
+		IsGroup:         isGroup,
 		LastMessage:     text,
 		LastMessageTime: t,
 	}
@@ -551,14 +669,21 @@ func (m *Model) handleInputSubmit(inputVal string) tea.Cmd {
 			chatName = strings.TrimSpace(parts[1])
 		}
 
+		isGroup := strings.HasSuffix(targetJID.String(), "@g.us")
 		newChat := &db.Chat{
 			JID:             targetJID.String(),
 			Name:            chatName,
+			IsGroup:         isGroup,
 			LastMessage:     "",
 			LastMessageTime: time.Now(),
 		}
 		_ = m.store.UpsertChat(newChat)
 		m.chats = append([]*db.Chat{newChat}, m.chats...)
+		if isGroup && m.activeTab == 0 {
+			m.activeTab = 1
+		} else if !isGroup && m.activeTab == 1 {
+			m.activeTab = 0
+		}
 		m.selectedChatIdx = 0
 		return m.selectChat(0, true)
 	}

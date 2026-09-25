@@ -11,10 +11,10 @@ func RenderFooter(width int) string {
 	}
 
 	shortcuts := renderKey("[Tab]", "Foco") + "  •  " +
+		renderKey("[←/→]", "Abas") + "  •  " +
 		renderKey("[↑/↓]", "Navegar") + "  •  " +
-		renderKey("[Enter]", "Enviar/Abrir") + "  •  " +
+		renderKey("[Enter]", "Abrir/Enviar") + "  •  " +
 		renderKey("[Esc]", "Lista") + "  •  " +
-		renderKey("[/to <num> <msg>]", "Novo Chat") + "  •  " +
 		renderKey("[Ctrl+C]", "Sair")
 
 	return styles.FooterStyle.Width(width - 2).Render(shortcuts)
