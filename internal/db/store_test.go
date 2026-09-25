@@ -272,3 +272,101 @@ func TestStore_ArchivedAndUnknownNumbers(t *testing.T) {
 		t.Fatalf("esperado 3 chats após renomear contato, obtido %d", len(chats))
 	}
 }
+
+func TestStore_LIDConsolidation(t *testing.T) {
+	tempDB := "test_lid_merge.sqlite"
+	defer os.Remove(tempDB)
+	defer os.Remove(tempDB + "-wal")
+	defer os.Remove(tempDB + "-shm")
+
+	store, err := NewStore(tempDB)
+	if err != nil {
+		t.Fatalf("falha ao criar banco de teste: %v", err)
+	}
+	defer store.Close()
+
+	// Simula a tabela whatsmeow_lid_map
+	_, err = store.db.Exec(`
+		CREATE TABLE IF NOT EXISTS whatsmeow_lid_map (
+			lid TEXT PRIMARY KEY,
+			pn TEXT UNIQUE NOT NULL
+		);
+		INSERT INTO whatsmeow_lid_map (lid, pn) VALUES ('67289269428366', '5515996403327');
+	`)
+	if err != nil {
+		t.Fatalf("falha ao criar whatsmeow_lid_map: %v", err)
+	}
+
+	now := time.Now()
+	// Chat do número de telefone com o nome da agenda
+	chatPN := &Chat{
+		JID:             "5515996403327@s.whatsapp.net",
+		Name:            "Paul Fatec",
+		LastMessage:     "Mensagem antiga",
+		LastMessageTime: now.Add(-2 * time.Hour),
+	}
+	// Chat do LID com o PushName "Paulo" e mensagem nova
+	chatLID := &Chat{
+		JID:             "67289269428366@lid",
+		Name:            "Paulo",
+		LastMessage:     "oi",
+		LastMessageTime: now,
+	}
+
+	_ = store.UpsertChat(chatPN)
+	// Inserir chatLID diretamente no banco para simular estado antes da consolidação
+	_, _ = store.db.Exec(`
+		INSERT INTO local_chats (jid, name, last_message, last_message_time, is_group, is_archived, unread_count)
+		VALUES (?, ?, ?, ?, 0, 0, 1)
+	`, chatLID.JID, chatLID.Name, chatLID.LastMessage, chatLID.LastMessageTime)
+
+	// Mensagem associada ao LID
+	msgLID := &Message{
+		ID:         "MSG-LID-1",
+		ChatJID:    "67289269428366@lid",
+		SenderJID:  "67289269428366:77@lid",
+		SenderName: "Paulo",
+		Text:       "oi",
+		Timestamp:  now,
+		IsFromMe:   false,
+		Status:     "DELIVERED",
+	}
+	_, _ = store.db.Exec(`
+		INSERT INTO local_messages (id, chat_jid, sender_jid, sender_name, text, timestamp, is_from_me, status)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	`, msgLID.ID, msgLID.ChatJID, msgLID.SenderJID, msgLID.SenderName, msgLID.Text, msgLID.Timestamp, msgLID.IsFromMe, msgLID.Status)
+
+	// Executa a consolidação
+	if err := store.ConsolidateLIDChats(); err != nil {
+		t.Fatalf("ConsolidateLIDChats falhou: %v", err)
+	}
+
+	chats, err := store.GetChats()
+	if err != nil {
+		t.Fatalf("GetChats falhou: %v", err)
+	}
+
+	// Deve haver apenas 1 chat e não 2 duplicados
+	if len(chats) != 1 {
+		t.Fatalf("esperado apenas 1 chat consolidado, obtido %d", len(chats))
+	}
+	c := chats[0]
+	if c.JID != "5515996403327@s.whatsapp.net" {
+		t.Errorf("esperado JID canonical 5515996403327@s.whatsapp.net, obtido %s", c.JID)
+	}
+	if c.Name != "Paul Fatec" {
+		t.Errorf("esperado nome mantido 'Paul Fatec', obtido %s", c.Name)
+	}
+	if c.LastMessage != "oi" {
+		t.Errorf("esperado última mensagem 'oi', obtido %s", c.LastMessage)
+	}
+
+	// Verifica se a mensagem foi migrada para o JID do telefone
+	msgs, err := store.GetMessages("5515996403327@s.whatsapp.net", 10)
+	if err != nil || len(msgs) != 1 {
+		t.Fatalf("esperado 1 mensagem migrada no chat de telefone, obtido %d (err: %v)", len(msgs), err)
+	}
+	if msgs[0].ID != "MSG-LID-1" || msgs[0].Text != "oi" {
+		t.Errorf("conteúdo incorreto da mensagem migrada: %+v", msgs[0])
+	}
+}

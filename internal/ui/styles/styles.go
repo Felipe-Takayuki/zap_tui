@@ -133,23 +133,38 @@ var (
 	DateDividerStyle = lipgloss.NewStyle().
 				Foreground(ColorTextMuted).
 				Bold(true).
-				Align(lipgloss.Center).
-				MarginBottom(1)
+				Align(lipgloss.Center)
+
+	DateChipStyle = lipgloss.NewStyle().
+			Background(lipgloss.Color("#182229")).
+			Foreground(ColorTextMuted).
+			Padding(0, 2).
+			Bold(true)
 
 	SentMessageBubble = lipgloss.NewStyle().
 				Background(ColorSentBubble).
 				Foreground(ColorTextPrimary).
-				Padding(0, 1).
-				MarginBottom(1)
+				Padding(0, 1)
 
 	RecvMessageBubble = lipgloss.NewStyle().
 				Background(ColorRecvBubble).
 				Foreground(ColorTextPrimary).
-				Padding(0, 1).
-				MarginBottom(1)
+				Padding(0, 1)
 
 	MessageMetaStyle = lipgloss.NewStyle().
 				Foreground(ColorTextMuted)
+
+	TickSentStyle = lipgloss.NewStyle().
+			Foreground(ColorTextMuted)
+
+	TickDeliveredStyle = lipgloss.NewStyle().
+			Foreground(ColorTextMuted)
+
+	TickReadStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#53BDEB"))
+
+	TickPendingStyle = lipgloss.NewStyle().
+			Foreground(ColorTextMuted)
 
 	// Input de Texto
 	InputContainerStyle = lipgloss.NewStyle().

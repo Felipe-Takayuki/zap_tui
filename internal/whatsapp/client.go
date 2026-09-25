@@ -221,6 +221,9 @@ func (c *Client) syncInitialData() {
 		}
 	}()
 
+	// 0. Mescla contatos e mensagens duplicados de @lid para números @s.whatsapp.net
+	_ = c.store.ConsolidateLIDChats()
+
 	var chatsBatch []*db.Chat
 
 	// 1. Carregar grupos conhecidos (apenas os que possuem nome legível conhecido)
@@ -263,7 +266,8 @@ func (c *Client) syncInitialData() {
 		}
 	}
 
-	// 3. Emitir lista atualizada de conversas locais filtradas
+	// 3. Re-consolida e emite lista atualizada de conversas locais filtradas
+	_ = c.store.ConsolidateLIDChats()
 	chats, err := c.store.GetChats()
 	if err == nil && len(chats) > 0 {
 		c.dispatch(MsgChatsLoaded{Chats: chats})
@@ -409,8 +413,8 @@ func (c *Client) handleIncomingMessage(evt *events.Message) {
 		return
 	}
 
-	chatJID := evt.Info.Chat.String()
-	senderJID := evt.Info.Sender.String()
+	chatJID := c.store.CanonicalizeJID(evt.Info.Chat.String())
+	senderJID := c.store.CanonicalizeJID(evt.Info.Sender.String())
 
 	senderName := evt.Info.PushName
 	if senderName != "" {
@@ -427,7 +431,7 @@ func (c *Client) handleIncomingMessage(evt *events.Message) {
 	}
 
 	c.mu.RLock()
-	isCurrentChat := (c.activeChatJID == chatJID)
+	isCurrentChat := (c.activeChatJID == chatJID || c.store.CanonicalizeJID(c.activeChatJID) == chatJID)
 	c.mu.RUnlock()
 
 	msg := &db.Message{
@@ -572,8 +576,16 @@ func (c *Client) ResolveContactName(jid types.JID) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
+	lookupJID := jid
+	if lookupJID.Server == types.HiddenUserServer && c.cli != nil && c.cli.Store != nil && c.cli.Store.LIDs != nil {
+		pn, err := c.cli.Store.LIDs.GetPNForLID(ctx, lookupJID)
+		if err == nil && !pn.IsEmpty() {
+			lookupJID = pn
+		}
+	}
+
 	if c.cli != nil && c.cli.Store != nil && c.cli.Store.Contacts != nil {
-		contact, err := c.cli.Store.Contacts.GetContact(ctx, jid)
+		contact, err := c.cli.Store.Contacts.GetContact(ctx, lookupJID)
 		if err == nil && contact.Found {
 			if contact.FullName != "" {
 				return contact.FullName
@@ -588,11 +600,28 @@ func (c *Client) ResolveContactName(jid types.JID) string {
 				return contact.FirstName
 			}
 		}
+		if lookupJID != jid {
+			contact, err := c.cli.Store.Contacts.GetContact(ctx, jid)
+			if err == nil && contact.Found {
+				if contact.FullName != "" {
+					return contact.FullName
+				}
+				if contact.BusinessName != "" {
+					return contact.BusinessName
+				}
+				if contact.PushName != "" {
+					return contact.PushName
+				}
+				if contact.FirstName != "" {
+					return contact.FirstName
+				}
+			}
+		}
 	}
 
 	if c.store != nil {
-		chat, err := c.store.GetChat(jid.String())
-		if err == nil && chat != nil && chat.Name != "" && chat.Name != jid.User {
+		chat, err := c.store.GetChat(lookupJID.String())
+		if err == nil && chat != nil && chat.Name != "" && chat.Name != lookupJID.User {
 			return chat.Name
 		}
 	}

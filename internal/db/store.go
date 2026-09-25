@@ -3,6 +3,7 @@ package db
 import (
 	"database/sql"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -77,6 +78,215 @@ func (s *Store) migrate() error {
 		_, _ = s.db.Exec(`UPDATE local_chats SET is_archived = 1 WHERE jid IN (SELECT chat_jid FROM whatsmeow_chat_settings WHERE archived = 1)`)
 	}
 
+	// Mescla contatos e mensagens duplicados entre JIDs @lid e seus números de telefone @s.whatsapp.net
+	_ = s.consolidateLIDChatsUnlocked()
+
+	// Sincroniza nomes conhecidos da agenda (full_name) de whatsmeow_contacts
+	var contactsTableExists int
+	_ = s.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='whatsmeow_contacts'`).Scan(&contactsTableExists)
+	if contactsTableExists > 0 {
+		_, _ = s.db.Exec(`
+			UPDATE local_chats
+			SET name = (SELECT full_name FROM whatsmeow_contacts WHERE their_jid = local_chats.jid)
+			WHERE EXISTS (SELECT 1 FROM whatsmeow_contacts WHERE their_jid = local_chats.jid AND full_name != '' AND full_name IS NOT NULL)
+		`)
+	}
+
+	return nil
+}
+
+// CanonicalizeJID converte um JID @lid para o respectivo JID @s.whatsapp.net caso mapeado
+func (s *Store) CanonicalizeJID(jid string) string {
+	if !strings.Contains(jid, "@lid") {
+		return jid
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.canonicalizeJIDUnlocked(jid)
+}
+
+func (s *Store) canonicalizeJIDUnlocked(jid string) string {
+	if !strings.Contains(jid, "@lid") {
+		return jid
+	}
+
+	var tableExists int
+	_ = s.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='whatsmeow_lid_map'`).Scan(&tableExists)
+	if tableExists == 0 {
+		return jid
+	}
+
+	lidUser := jid
+	if idx := strings.Index(lidUser, "@"); idx != -1 {
+		lidUser = lidUser[:idx]
+	}
+	if idx := strings.Index(lidUser, ":"); idx != -1 {
+		lidUser = lidUser[:idx]
+	}
+
+	var pn string
+	err := s.db.QueryRow(`SELECT pn FROM whatsmeow_lid_map WHERE lid = ? LIMIT 1`, lidUser).Scan(&pn)
+	if err == nil && pn != "" {
+		return pn + "@s.whatsapp.net"
+	}
+
+	return jid
+}
+
+// ConsolidateLIDChats mescla e unifica contatos e mensagens duplicados entre JIDs @lid e @s.whatsapp.net
+func (s *Store) ConsolidateLIDChats() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.consolidateLIDChatsUnlocked()
+}
+
+func (s *Store) consolidateLIDChatsUnlocked() error {
+	var lidTableExists int
+	_ = s.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='whatsmeow_lid_map'`).Scan(&lidTableExists)
+	if lidTableExists == 0 {
+		return nil
+	}
+
+	// 1. Atualizar todas as mensagens de local_messages cujo chat_jid seja @lid
+	_, _ = s.db.Exec(`
+		UPDATE local_messages
+		SET chat_jid = (
+			SELECT m.pn || '@s.whatsapp.net'
+			FROM whatsmeow_lid_map m
+			WHERE m.lid = CASE 
+				WHEN instr(local_messages.chat_jid, ':') > 0 THEN substr(local_messages.chat_jid, 1, instr(local_messages.chat_jid, ':') - 1)
+				ELSE replace(local_messages.chat_jid, '@lid', '')
+			END
+			LIMIT 1
+		)
+		WHERE chat_jid LIKE '%@lid'
+		  AND EXISTS (
+			SELECT 1 FROM whatsmeow_lid_map m
+			WHERE m.lid = CASE 
+				WHEN instr(local_messages.chat_jid, ':') > 0 THEN substr(local_messages.chat_jid, 1, instr(local_messages.chat_jid, ':') - 1)
+				ELSE replace(local_messages.chat_jid, '@lid', '')
+			END
+		  )
+	`)
+
+	// 2. Atualizar sender_jid para os que têm @lid
+	_, _ = s.db.Exec(`
+		UPDATE local_messages
+		SET sender_jid = (
+			SELECT m.pn || '@s.whatsapp.net'
+			FROM whatsmeow_lid_map m
+			WHERE m.lid = CASE 
+				WHEN instr(local_messages.sender_jid, ':') > 0 THEN substr(local_messages.sender_jid, 1, instr(local_messages.sender_jid, ':') - 1)
+				ELSE replace(local_messages.sender_jid, '@lid', '')
+			END
+			LIMIT 1
+		)
+		WHERE sender_jid LIKE '%@lid'
+		  AND EXISTS (
+			SELECT 1 FROM whatsmeow_lid_map m
+			WHERE m.lid = CASE 
+				WHEN instr(local_messages.sender_jid, ':') > 0 THEN substr(local_messages.sender_jid, 1, instr(local_messages.sender_jid, ':') - 1)
+				ELSE replace(local_messages.sender_jid, '@lid', '')
+			END
+		  )
+	`)
+
+	// 3. Mesclar conversas em local_chats onde o JID é @lid
+	rows, err := s.db.Query(`
+		SELECT c.jid, c.name, COALESCE(c.last_message, ''), c.last_message_time, c.unread_count, (m.pn || '@s.whatsapp.net') AS pn_jid
+		FROM local_chats c
+		JOIN whatsmeow_lid_map m ON (
+			m.lid = CASE 
+				WHEN instr(c.jid, ':') > 0 THEN substr(c.jid, 1, instr(c.jid, ':') - 1)
+				ELSE replace(c.jid, '@lid', '')
+			END
+		)
+		WHERE c.jid LIKE '%@lid'
+	`)
+	if err != nil {
+		return err
+	}
+
+	type mergeInfo struct {
+		lidJID      string
+		lidName     string
+		lidLastMsg  string
+		lidLastTime time.Time
+		lidUnread   int
+		pnJID       string
+	}
+	var toMerge []mergeInfo
+	for rows.Next() {
+		var item mergeInfo
+		if err := rows.Scan(&item.lidJID, &item.lidName, &item.lidLastMsg, &item.lidLastTime, &item.lidUnread, &item.pnJID); err == nil {
+			toMerge = append(toMerge, item)
+		}
+	}
+	rows.Close()
+
+	for _, item := range toMerge {
+		var pnExists int
+		var pnName, pnLastMsg string
+		var pnLastTime time.Time
+		var pnUnread int
+		err := s.db.QueryRow(`
+			SELECT count(*), COALESCE(name, ''), COALESCE(last_message, ''), last_message_time, unread_count
+			FROM local_chats WHERE jid = ?
+		`, item.pnJID).Scan(&pnExists, &pnName, &pnLastMsg, &pnLastTime, &pnUnread)
+
+		if err == nil && pnExists > 0 {
+			// Ambos existem: mesclar no pnJID e apagar lidJID
+			bestName := pnName
+			if !HasKnownName(bestName, item.pnJID) && HasKnownName(item.lidName, item.lidJID) {
+				bestName = item.lidName
+			}
+			var contactsTableExists int
+			_ = s.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='whatsmeow_contacts'`).Scan(&contactsTableExists)
+			if contactsTableExists > 0 && !HasKnownName(bestName, item.pnJID) {
+				var fullName, pushName string
+				_ = s.db.QueryRow(`SELECT COALESCE(full_name, ''), COALESCE(push_name, '') FROM whatsmeow_contacts WHERE their_jid = ? LIMIT 1`, item.pnJID).Scan(&fullName, &pushName)
+				if fullName != "" {
+					bestName = fullName
+				} else if pushName != "" {
+					bestName = pushName
+				}
+			}
+
+			bestLastMsg := pnLastMsg
+			bestLastTime := pnLastTime
+			if item.lidLastTime.After(pnLastTime) {
+				bestLastMsg = item.lidLastMsg
+				bestLastTime = item.lidLastTime
+			}
+
+			_, _ = s.db.Exec(`
+				UPDATE local_chats
+				SET name = ?, last_message = ?, last_message_time = ?, unread_count = unread_count + ?
+				WHERE jid = ?
+			`, bestName, bestLastMsg, bestLastTime, item.lidUnread, item.pnJID)
+
+			_, _ = s.db.Exec(`DELETE FROM local_chats WHERE jid = ?`, item.lidJID)
+		} else {
+			// pnJID não existia: renomeia o lidJID para o pnJID
+			bestName := item.lidName
+			var contactsTableExists int
+			_ = s.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='whatsmeow_contacts'`).Scan(&contactsTableExists)
+			if contactsTableExists > 0 {
+				var fullName string
+				_ = s.db.QueryRow(`SELECT COALESCE(full_name, '') FROM whatsmeow_contacts WHERE their_jid = ? LIMIT 1`, item.pnJID).Scan(&fullName)
+				if fullName != "" {
+					bestName = fullName
+				}
+			}
+
+			_, _ = s.db.Exec(`
+				UPDATE local_chats
+				SET jid = ?, name = ?
+				WHERE jid = ?
+			`, item.pnJID, bestName, item.lidJID)
+		}
+	}
+
 	return nil
 }
 
@@ -135,6 +345,7 @@ func (s *Store) UpdateChatArchived(chatJID string, archived bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	chatJID = s.canonicalizeJIDUnlocked(chatJID)
 	_, err := s.db.Exec(`UPDATE local_chats SET is_archived = ? WHERE jid = ?`, archived, chatJID)
 	return err
 }
@@ -144,6 +355,7 @@ func (s *Store) UpsertChat(chat *Chat) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	chat.JID = s.canonicalizeJIDUnlocked(chat.JID)
 	query := `
 	INSERT INTO local_chats (jid, name, last_message, last_message_time, is_group, is_archived, unread_count)
 	VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -163,6 +375,7 @@ func (s *Store) UpdateChatLastMessage(chatJID, name, msg string, t time.Time, is
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	chatJID = s.canonicalizeJIDUnlocked(chatJID)
 	unreadIncrement := 0
 	if isIncoming && !isCurrentChat {
 		unreadIncrement = 1
@@ -186,6 +399,7 @@ func (s *Store) ResetUnread(chatJID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	chatJID = s.canonicalizeJIDUnlocked(chatJID)
 	_, err := s.db.Exec(`UPDATE local_chats SET unread_count = 0 WHERE jid = ?`, chatJID)
 	return err
 }
@@ -220,7 +434,8 @@ func (s *Store) UpsertChatsBatch(chats []*Chat) error {
 	defer stmt.Close()
 
 	for _, chat := range chats {
-		if _, err := stmt.Exec(chat.JID, chat.Name, chat.LastMessage, chat.LastMessageTime, chat.IsGroup, chat.IsArchived, chat.UnreadCount); err != nil {
+		chatJID := s.canonicalizeJIDUnlocked(chat.JID)
+		if _, err := stmt.Exec(chatJID, chat.Name, chat.LastMessage, chat.LastMessageTime, chat.IsGroup, chat.IsArchived, chat.UnreadCount); err != nil {
 			return err
 		}
 	}
@@ -233,11 +448,13 @@ func (s *Store) SaveMessage(msg *Message) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	chatJID := s.canonicalizeJIDUnlocked(msg.ChatJID)
+	senderJID := s.canonicalizeJIDUnlocked(msg.SenderJID)
 	query := `
 	INSERT OR REPLACE INTO local_messages (id, chat_jid, sender_jid, sender_name, text, timestamp, is_from_me, status)
 	VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 	`
-	_, err := s.db.Exec(query, msg.ID, msg.ChatJID, msg.SenderJID, msg.SenderName, msg.Text, msg.Timestamp, msg.IsFromMe, msg.Status)
+	_, err := s.db.Exec(query, msg.ID, chatJID, senderJID, msg.SenderName, msg.Text, msg.Timestamp, msg.IsFromMe, msg.Status)
 	return err
 }
 
@@ -265,7 +482,9 @@ func (s *Store) SaveMessagesBatch(msgs []*Message) error {
 	defer stmt.Close()
 
 	for _, msg := range msgs {
-		if _, err := stmt.Exec(msg.ID, msg.ChatJID, msg.SenderJID, msg.SenderName, msg.Text, msg.Timestamp, msg.IsFromMe, msg.Status); err != nil {
+		chatJID := s.canonicalizeJIDUnlocked(msg.ChatJID)
+		senderJID := s.canonicalizeJIDUnlocked(msg.SenderJID)
+		if _, err := stmt.Exec(msg.ID, chatJID, senderJID, msg.SenderName, msg.Text, msg.Timestamp, msg.IsFromMe, msg.Status); err != nil {
 			return err
 		}
 	}
@@ -278,6 +497,7 @@ func (s *Store) GetMessages(chatJID string, limit int) ([]*Message, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
+	chatJID = s.canonicalizeJIDUnlocked(chatJID)
 	query := `
 	SELECT id, chat_jid, sender_jid, COALESCE(sender_name, ''), text, timestamp, is_from_me, status
 	FROM (
@@ -311,6 +531,7 @@ func (s *Store) UpdateChatName(chatJID string, name string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	chatJID = s.canonicalizeJIDUnlocked(chatJID)
 	_, err := s.db.Exec(`UPDATE local_chats SET name = ? WHERE jid = ?`, name, chatJID)
 	return err
 }
@@ -320,6 +541,7 @@ func (s *Store) GetChat(chatJID string) (*Chat, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
+	chatJID = s.canonicalizeJIDUnlocked(chatJID)
 	var c Chat
 	query := `SELECT jid, name, COALESCE(last_message, ''), last_message_time, is_group, is_archived, unread_count FROM local_chats WHERE jid = ?`
 	err := s.db.QueryRow(query, chatJID).Scan(&c.JID, &c.Name, &c.LastMessage, &c.LastMessageTime, &c.IsGroup, &c.IsArchived, &c.UnreadCount)

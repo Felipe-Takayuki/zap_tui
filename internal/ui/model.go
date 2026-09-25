@@ -550,16 +550,18 @@ func (m *Model) refreshViewport() {
 	}
 
 	msgs := m.messages[m.activeChat.JID]
-	rendered := components.RenderMessageHistory(msgs, m.vp.Width)
+	rendered := components.RenderMessageHistory(msgs, m.vp.Width, m.activeChat.IsGroup)
 	m.renderedCache[cacheKey] = rendered
 	m.vp.SetContent(rendered)
 }
 
 func (m *Model) handleIncomingMessage(msg *db.Message) {
+	msg.ChatJID = m.store.CanonicalizeJID(msg.ChatJID)
+	msg.SenderJID = m.store.CanonicalizeJID(msg.SenderJID)
 	m.messages[msg.ChatJID] = append(m.messages[msg.ChatJID], msg)
 	delete(m.renderedCache, fmt.Sprintf("%s:%d", msg.ChatJID, m.vp.Width))
 
-	if m.activeChat != nil && m.activeChat.JID == msg.ChatJID {
+	if m.activeChat != nil && m.store.CanonicalizeJID(m.activeChat.JID) == msg.ChatJID {
 		m.refreshViewport()
 		m.vp.GotoBottom()
 	}
@@ -568,10 +570,12 @@ func (m *Model) handleIncomingMessage(msg *db.Message) {
 }
 
 func (m *Model) handleOutgoingMessage(msg *db.Message) {
+	msg.ChatJID = m.store.CanonicalizeJID(msg.ChatJID)
+	msg.SenderJID = m.store.CanonicalizeJID(msg.SenderJID)
 	m.messages[msg.ChatJID] = append(m.messages[msg.ChatJID], msg)
 	delete(m.renderedCache, fmt.Sprintf("%s:%d", msg.ChatJID, m.vp.Width))
 
-	if m.activeChat != nil && m.activeChat.JID == msg.ChatJID {
+	if m.activeChat != nil && m.store.CanonicalizeJID(m.activeChat.JID) == msg.ChatJID {
 		m.refreshViewport()
 		m.vp.GotoBottom()
 	}
@@ -581,6 +585,7 @@ func (m *Model) handleOutgoingMessage(msg *db.Message) {
 
 // updateChatInMemory atualiza a barra lateral instantaneamente na memória sem fazer queries pesadas no SQLite
 func (m *Model) updateChatInMemory(chatJID, name, text string, t time.Time, isIncoming bool) {
+	chatJID = m.store.CanonicalizeJID(chatJID)
 	for i, c := range m.chats {
 		if c.JID == chatJID {
 			c.LastMessage = text
