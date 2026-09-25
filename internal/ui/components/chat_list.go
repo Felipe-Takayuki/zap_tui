@@ -142,15 +142,16 @@ func RenderChatList(
 		}
 
 		// Linha 1: Nome + Horário
-		maxNameLen := innerW - lipgloss.Width(timeStr) - 4
-		if maxNameLen < 5 {
-			maxNameLen = 5
+		name = strings.ReplaceAll(name, "\n", " ")
+		timeW := lipgloss.Width(timeStr)
+		maxNameLen := innerW - timeW - 4
+		if maxNameLen < 4 {
+			maxNameLen = 4
 		}
-		if len(name) > maxNameLen {
-			name = name[:maxNameLen-1] + "…"
-		}
+		name = truncateDisplay(name, maxNameLen)
 		
-		line1Space := innerW - lipgloss.Width(name) - lipgloss.Width(timeStr) - 3
+		nameW := lipgloss.Width(name)
+		line1Space := innerW - nameW - timeW - 2
 		if line1Space < 1 {
 			line1Space = 1
 		}
@@ -161,20 +162,21 @@ func RenderChatList(
 		if preview == "" {
 			preview = "(sem mensagens)"
 		}
+		preview = strings.ReplaceAll(preview, "\n", " ")
 		badge := ""
 		if chat.UnreadCount > 0 {
 			badge = styles.BadgeStyle.Render(fmt.Sprintf("%d", chat.UnreadCount))
 		}
 
-		maxPrevLen := innerW - lipgloss.Width(badge) - 4
-		if maxPrevLen < 5 {
-			maxPrevLen = 5
+		badgeW := lipgloss.Width(badge)
+		maxPrevLen := innerW - badgeW - 4
+		if maxPrevLen < 4 {
+			maxPrevLen = 4
 		}
-		if len(preview) > maxPrevLen {
-			preview = preview[:maxPrevLen-1] + "…"
-		}
+		preview = truncateDisplay(preview, maxPrevLen)
 
-		line2Space := innerW - lipgloss.Width(preview) - lipgloss.Width(badge) - 3
+		prevW := lipgloss.Width(preview)
+		line2Space := innerW - prevW - badgeW - 2
 		if line2Space < 1 {
 			line2Space = 1
 		}
@@ -199,3 +201,32 @@ func RenderChatList(
 	}
 	return style.Width(innerW).Height(innerH).MaxHeight(height).Render(content)
 }
+
+// truncateDisplay trunca uma string preservando largura visual e caracteres multibyte/emojis
+func truncateDisplay(s string, maxWidth int) string {
+	if maxWidth < 1 {
+		return ""
+	}
+	if lipgloss.Width(s) <= maxWidth {
+		return s
+	}
+	tail := "…"
+	tailW := lipgloss.Width(tail)
+	targetW := maxWidth - tailW
+	if targetW < 1 {
+		return tail
+	}
+	var b strings.Builder
+	curW := 0
+	for _, r := range s {
+		rw := lipgloss.Width(string(r))
+		if curW+rw > targetW {
+			break
+		}
+		b.WriteRune(r)
+		curW += rw
+	}
+	b.WriteString(tail)
+	return b.String()
+}
+

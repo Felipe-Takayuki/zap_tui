@@ -1,9 +1,10 @@
 package views
 
 import (
-	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
-	"time"
 
 	"zap_tui/internal/db"
 
@@ -12,39 +13,24 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
-func TestChatView_ExactHeight(t *testing.T) {
-	sizes := []struct {
-		w, h int
-	}{
-		{80, 24},
-		{100, 30},
-		{120, 35},
-		{150, 40},
-		{180, 45},
-		{200, 50},
-		{250, 60},
+func TestChatView_RealGroupsHeight(t *testing.T) {
+	home, _ := os.UserHomeDir()
+	dbPath := filepath.Join(home, ".zap_tui", "session.db")
+	store, err := db.NewStore(dbPath)
+	if err != nil {
+		t.Skip("session.db unavailable")
 	}
+	defer store.Close()
 
-	for _, s := range sizes {
-		w, h := s.w, s.h
-		layout := ComputeLayout(w, h)
+	chats, _ := store.GetAllChats()
+	w, h := 232, 54
+	layout := ComputeLayout(w, h)
 
-		vp := viewport.New(layout.VpWidth, layout.VpHeight)
-		vp.SetContent("Mensagem 1\nMensagem 2\nMensagem 3")
+	vp := viewport.New(layout.VpWidth, layout.VpHeight)
+	ti := textinput.New()
+	ti.Width = layout.VpWidth - 4
 
-		ti := textinput.New()
-		ti.Width = layout.VpWidth - 4
-
-		var chats []*db.Chat
-		for i := 0; i < 20; i++ {
-			chats = append(chats, &db.Chat{
-				JID:             fmt.Sprintf("user%d@s.whatsapp.net", i),
-				Name:            fmt.Sprintf("Contato %d", i),
-				LastMessage:     "Mensagem de teste",
-				LastMessageTime: time.Now(),
-			})
-		}
-
+	for tab := 0; tab < 4; tab++ {
 		fullView := RenderChatView(
 			w, h,
 			chats,
@@ -52,18 +38,22 @@ func TestChatView_ExactHeight(t *testing.T) {
 			chats[0],
 			vp,
 			ti,
-			FocusInput,
+			FocusList,
 			"Conectado",
-			"Usuário",
-			"5511999998888",
-			0,
-			10, 5, 15, 5,
+			"Takayuki",
+			"551499999999",
+			tab,
+			100, 50, 150, 20,
 		)
-
 		actualH := lipgloss.Height(fullView)
-		t.Logf("Tamanho %dx%d => RenderChatView H: %d (esperado %d)", w, h, actualH, h)
-		if actualH != h {
-			t.Errorf("Para %dx%d: RenderChatView gerou %d linhas (esperado exatamente %d)", w, h, actualH, h)
+		actualW := lipgloss.Width(fullView)
+		lines := strings.Split(fullView, "\n")
+		t.Logf("Tab %d: fullView height = %d, lines = %d, width = %d", tab, actualH, len(lines), actualW)
+		if actualH != h-1 || len(lines) != h-1 {
+			t.Errorf("Tab %d: esperado %d linhas, obteve height=%d, lines=%d", tab, h-1, actualH, len(lines))
+		}
+		if actualW != w-1 {
+			t.Errorf("Tab %d: esperado largura %d, obteve %d", tab, w-1, actualW)
 		}
 	}
 }

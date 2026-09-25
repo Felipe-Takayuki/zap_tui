@@ -139,6 +139,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.height = msg.Height
 		clear(m.renderedCache) // Limpa o cache ao redimensionar
 		m.updateDimensions()
+		cmds = append(cmds, tea.ClearScreen)
 
 	case whatsapp.MsgQR:
 		m.state = StateLogin
@@ -301,6 +302,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.activeChat = nil
 					m.refreshViewport()
 				}
+				cmds = append(cmds, tea.ClearScreen)
 			case "right", "l":
 				m.activeTab = (m.activeTab + 1) % 4
 				m.selectedChatIdx = 0
@@ -311,6 +313,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.activeChat = nil
 					m.refreshViewport()
 				}
+				cmds = append(cmds, tea.ClearScreen)
 			case "1":
 				if m.activeTab != 0 {
 					m.activeTab = 0
@@ -322,6 +325,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						m.activeChat = nil
 						m.refreshViewport()
 					}
+					cmds = append(cmds, tea.ClearScreen)
 				}
 			case "2":
 				if m.activeTab != 1 {
@@ -334,6 +338,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						m.activeChat = nil
 						m.refreshViewport()
 					}
+					cmds = append(cmds, tea.ClearScreen)
 				}
 			case "3":
 				if m.activeTab != 2 {
@@ -346,6 +351,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						m.activeChat = nil
 						m.refreshViewport()
 					}
+					cmds = append(cmds, tea.ClearScreen)
 				}
 			case "4":
 				if m.activeTab != 3 {
@@ -358,6 +364,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						m.activeChat = nil
 						m.refreshViewport()
 					}
+					cmds = append(cmds, tea.ClearScreen)
 				}
 			case "up", "k":
 				if m.selectedChatIdx > 0 {
@@ -419,7 +426,7 @@ func (m *Model) View() string {
 	}
 
 	contactCount, groupCount, allCount, archivedCount := m.tabCounts()
-	return views.RenderChatView(
+	view := views.RenderChatView(
 		m.width,
 		m.height,
 		m.currentChats(),
@@ -437,6 +444,7 @@ func (m *Model) View() string {
 		allCount,
 		archivedCount,
 	)
+	return strings.TrimRight(view, "\n")
 }
 
 func (m *Model) cycleFocus(delta int) {

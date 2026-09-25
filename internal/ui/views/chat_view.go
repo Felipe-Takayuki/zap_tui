@@ -40,8 +40,9 @@ func RenderChatView(
 
 	layout := ComputeLayout(width, height)
 
-	header := components.RenderHeader(width, status, userName, userJID)
-	footer := components.RenderFooter(width)
+	fullWidth := layout.LeftWidth + layout.RightWidth
+	header := components.RenderHeader(fullWidth, status, userName, userJID)
+	footer := components.RenderFooter(fullWidth)
 
 	// 1. Barra lateral de chats (com abas de Contatos, Grupos, Todos e Arquivados)
 	leftView := components.RenderChatList(chats, selectedChatIdx, layout.LeftWidth, layout.BodyHeight, focus == FocusList, activeTab, contactCount, groupCount, allCount, archivedCount)
