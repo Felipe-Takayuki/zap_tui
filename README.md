@@ -111,18 +111,50 @@ go build -o zap_tui ./cmd/zap_tui
 
 ---
 
+## ✨ Recursos e Funcionalidades
+
+- **🗂️ Abas na Barra Lateral**:
+  - Filtre rapidamente entre **Contatos** (1 a 1), **Grupos** e **Todos** com contadores numéricos atualizados dinamicamente.
+- **💬 Visual Idêntico ao WhatsApp Web**:
+  - Balões de conversa compactos e dimensionados dinamicamente ao redor do texto.
+  - Mensagens enviadas em verde escuro (`#005C4B`) à direita e mensagens recebidas em ardósia escuro (`#202C33`) à esquerda.
+  - Identificação de participantes de grupos com cores distintas e cabeçalho exibido apenas no primeiro balão do turno.
+  - Confirmação de leitura autêntica: tiques azuis duplos (`✓✓`) para lidas e cinzas para enviadas/entregues.
+  - Separador de datas em chips arredondados centralizados (`Hoje`, `Ontem`, `DD/MM/AAAA`).
+- **🔗 Unificação Automática de Contatos (`@lid` e `@s.whatsapp.net`)**:
+  - O protocolo multi-device do WhatsApp divide identificadores entre LIDs e números de telefone. O ZAP TUI unifica automaticamente todas as mensagens e conversas duplicadas, priorizando o nome salvo da agenda telefônica.
+- **🛡️ Filtragem Inteligente**:
+  - Conversas arquivadas (`is_archived = 1`) e números telefônicos desconhecidos sem nome salvo são automaticamente ocultados da lista ativa, mantendo a barra lateral limpa.
+- **⚡ Cache e Concorrência Thread-Safe**:
+  - Otimizações de renderização in-memory a 60 FPS, transações atômicas com SQLite WAL e carregamento assíncrono de histórico.
+
+---
+
 ## ⌨️ Navegação e Atalhos
 
-| Tecla / Comando | Ação |
+### Teclado
+| Tecla | Ação |
 |---|---|
-| `Tab` | Alterna o foco sequencialmente entre: Lista de Conversas ➔ Campo de Mensagem ➔ Histórico de Mensagens |
+| `Tab` | Alterna o foco sequencialmente: **Lista de Conversas** ➔ **Campo de Mensagem** ➔ **Histórico** |
 | `Shift + Tab` | Alterna o foco na ordem inversa |
-| `↑` / `↓` ou `k` / `j` | Navega entre as conversas (quando na lista) ou rola o histórico (quando nas mensagens) |
-| `Enter` | Na lista: Abre a conversa selecionada. No campo de texto: Envia a mensagem digitada |
+| `←` / `→` ou `h` / `l` | Alterna entre as abas (**Contatos**, **Grupos**, **Todos**) |
+| `1`, `2`, `3` | Pula diretamente para a aba **1: Contatos**, **2: Grupos** ou **3: Todos** |
+| `↑` / `↓` ou `k` / `j` | Navega entre as conversas (na lista) ou rola o histórico (nas mensagens) |
+| `Enter` | Na lista: abre a conversa selecionada. No campo de texto: envia a mensagem ou comando |
 | `Esc` | Retorna o foco diretamente para a lista de conversas |
-| `/to <número> <mensagem>` | Envia mensagem diretamente para um novo número (ex: `/to 5511999998888 Olá!`) |
-| `/new <número>` | Abre uma nova conversa com o número informado |
-| `Ctrl + C` | Encerramento seguro da aplicação (fecha a conexão e salva o estado do banco SQLite) |
+| `Ctrl + C` | Encerramento seguro da aplicação (fecha conexão e sincroniza o SQLite) |
+
+### Comandos de Texto (Slash Commands)
+| Comando | Descrição | Exemplo |
+|---|---|---|
+| `/find <termo>` ou `/s <termo>` | Busca e seleciona instantaneamente um contato ou grupo pelo nome ou número | `/find João` ou `/s Dev` |
+| `/to <número> <mensagem>` | Envia mensagem diretamente para qualquer número com DDI e DDD | `/to 5511999998888 Olá!` |
+| `/new <número> [nome]` | Inicia ou abre uma conversa com o número informado | `/new 5511988887777 Maria` |
+| `/name <novo nome>` | Define um apelido/nome personalizado para a conversa ativa | `/name Paul Fatec` |
+| `/more` ou `/load` | Carrega mensagens anteriores adicionais do histórico no SQLite | `/more` |
+| `/help` ou `/ajuda` | Exibe a lista rápida de comandos na barra de status | `/help` |
+| `/clear` | Limpa avisos e restabelece a mensagem de status da barra inferior | `/clear` |
+| `//<texto>` | Envia um texto que começa literalmente com barra | `//comando de bot` |
 
 ---
 
@@ -131,3 +163,4 @@ go build -o zap_tui ./cmd/zap_tui
 A sessão é armazenada localmente em um banco de dados SQLite sem necessidade de compilação CGO (`modernc.org/sqlite`).
 - Na **primeira execução**, um QR Code será renderizado na tela. Basta abrir o WhatsApp no seu smartphone (`Aparelhos conectados > Conectar um aparelho`) e escanear o terminal.
 - Nas **execuções seguintes**, a aplicação reconhece automaticamente a sessão salva e conecta imediatamente sem necessidade de novo escaneamento.
+

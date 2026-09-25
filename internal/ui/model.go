@@ -68,7 +68,7 @@ type Model struct {
 // NewModel inicializa o modelo da interface
 func NewModel(client *whatsapp.Client, store *db.Store) *Model {
 	ti := textinput.New()
-	ti.Placeholder = "Digite uma mensagem ou /to <número> <mensagem>..."
+	ti.Placeholder = "Digite uma mensagem ou /help, /to, /find..."
 	ti.CharLimit = 2048
 	ti.Prompt = "💬 "
 
@@ -169,11 +169,20 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case MsgLoadedMessages:
+		oldCount := len(m.messages[msg.ChatJID])
 		m.messages[msg.ChatJID] = msg.Messages
-		delete(m.renderedCache, msg.ChatJID)
+		m.clearChatCache(msg.ChatJID)
 		if m.activeChat != nil && m.activeChat.JID == msg.ChatJID {
 			m.refreshViewport()
-			m.vp.GotoBottom()
+			if oldCount == 0 {
+				m.vp.GotoBottom()
+			}
+			newCount := len(msg.Messages)
+			if newCount > oldCount && oldCount > 0 {
+				m.status = fmt.Sprintf("Carregadas %d mensagens no total", newCount)
+			} else if newCount == oldCount && oldCount > 0 {
+				m.status = "Início da conversa alcançado (não há mensagens anteriores)"
+			}
 		}
 
 	case whatsapp.MsgNewMessage:
@@ -555,11 +564,20 @@ func (m *Model) refreshViewport() {
 	m.vp.SetContent(rendered)
 }
 
+func (m *Model) clearChatCache(chatJID string) {
+	prefix := chatJID + ":"
+	for k := range m.renderedCache {
+		if strings.HasPrefix(k, prefix) || k == chatJID {
+			delete(m.renderedCache, k)
+		}
+	}
+}
+
 func (m *Model) handleIncomingMessage(msg *db.Message) {
 	msg.ChatJID = m.store.CanonicalizeJID(msg.ChatJID)
 	msg.SenderJID = m.store.CanonicalizeJID(msg.SenderJID)
 	m.messages[msg.ChatJID] = append(m.messages[msg.ChatJID], msg)
-	delete(m.renderedCache, fmt.Sprintf("%s:%d", msg.ChatJID, m.vp.Width))
+	m.clearChatCache(msg.ChatJID)
 
 	if m.activeChat != nil && m.store.CanonicalizeJID(m.activeChat.JID) == msg.ChatJID {
 		m.refreshViewport()
@@ -573,7 +591,7 @@ func (m *Model) handleOutgoingMessage(msg *db.Message) {
 	msg.ChatJID = m.store.CanonicalizeJID(msg.ChatJID)
 	msg.SenderJID = m.store.CanonicalizeJID(msg.SenderJID)
 	m.messages[msg.ChatJID] = append(m.messages[msg.ChatJID], msg)
-	delete(m.renderedCache, fmt.Sprintf("%s:%d", msg.ChatJID, m.vp.Width))
+	m.clearChatCache(msg.ChatJID)
 
 	if m.activeChat != nil && m.store.CanonicalizeJID(m.activeChat.JID) == msg.ChatJID {
 		m.refreshViewport()
@@ -718,6 +736,80 @@ func (m *Model) handleInputSubmit(inputVal string) tea.Cmd {
 		}
 		m.status = "Contato renomeado para: " + newName
 		return nil
+	}
+
+	if strings.HasPrefix(inputVal, "/find ") || strings.HasPrefix(inputVal, "/search ") || strings.HasPrefix(inputVal, "/s ") {
+		query := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(inputVal, "/find "), "/search "), "/s "))
+		if query == "" {
+			m.status = "Uso: /find <nome ou número>"
+			return nil
+		}
+		queryLower := strings.ToLower(query)
+		var foundChat *db.Chat
+		for _, c := range m.chats {
+			if strings.Contains(strings.ToLower(c.Name), queryLower) || strings.Contains(strings.ToLower(c.JID), queryLower) {
+				foundChat = c
+				break
+			}
+		}
+		if foundChat == nil {
+			m.status = fmt.Sprintf("Nenhuma conversa encontrada para '%s'", query)
+			return nil
+		}
+
+		if foundChat.IsGroup && m.activeTab == 0 {
+			m.activeTab = 1
+		} else if !foundChat.IsGroup && m.activeTab == 1 {
+			m.activeTab = 0
+		}
+
+		curChats := m.currentChats()
+		for i, c := range curChats {
+			if c.JID == foundChat.JID {
+				m.selectedChatIdx = i
+				m.status = fmt.Sprintf("Conversa selecionada: %s", foundChat.Name)
+				return m.selectChat(i, true)
+			}
+		}
+		m.activeTab = 2
+		curChats = m.currentChats()
+		for i, c := range curChats {
+			if c.JID == foundChat.JID {
+				m.selectedChatIdx = i
+				m.status = fmt.Sprintf("Conversa selecionada: %s", foundChat.Name)
+				return m.selectChat(i, true)
+			}
+		}
+		return nil
+	}
+
+	if inputVal == "/more" || inputVal == "/load" {
+		if m.activeChat == nil {
+			m.status = "Nenhuma conversa selecionada para carregar histórico"
+			return nil
+		}
+		curLimit := len(m.messages[m.activeChat.JID])
+		newLimit := curLimit + 35
+		m.status = "Carregando mensagens anteriores..."
+		return m.loadMessagesCmd(m.activeChat.JID, newLimit)
+	}
+
+	if inputVal == "/help" || inputVal == "/ajuda" || inputVal == "/?" {
+		m.status = "Comandos: /to <núm> <msg> | /find <termo> | /name <novo nome> | /more | /new <núm> | /clear"
+		return nil
+	}
+
+	if inputVal == "/clear" || inputVal == "/limpar" {
+		m.status = "Conectado"
+		return nil
+	}
+
+	if strings.HasPrefix(inputVal, "/") && !strings.HasPrefix(inputVal, "//") {
+		m.status = fmt.Sprintf("Comando desconhecido: %s. Use /help para ver os comandos ou // para enviar com barra.", inputVal)
+		return nil
+	}
+	if strings.HasPrefix(inputVal, "//") {
+		inputVal = strings.TrimPrefix(inputVal, "/")
 	}
 
 	if m.activeChat == nil {
