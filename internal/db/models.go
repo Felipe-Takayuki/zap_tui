@@ -17,11 +17,31 @@ type Chat struct {
 	UnreadCount     int       `json:"unread_count"`
 }
 
+// IsBroadcastOrStatus verifica se o JID pertence a canais de Status do WhatsApp, listas de transmissão ou newsletters
+func IsBroadcastOrStatus(jid string) bool {
+	cleanJID := strings.TrimSpace(jid)
+	if cleanJID == "" {
+		return false
+	}
+	if cleanJID == "status@broadcast" || cleanJID == "status" {
+		return true
+	}
+	if strings.HasSuffix(cleanJID, "@broadcast") || strings.HasSuffix(cleanJID, "@newsletter") {
+		return true
+	}
+	return false
+}
+
 // HasKnownName avalia se a conversa possui um nome legível conhecido pelo usuário
-// (retorna false para números de telefone brutos, identificadores numéricos, LIDs ou JIDs).
+// (retorna false para números de telefone brutos, identificadores numéricos, LIDs, JIDs ou status/canais).
 func HasKnownName(name, jid string) bool {
 	name = strings.TrimSpace(name)
 	if name == "" {
+		return false
+	}
+
+	// Filtra status do WhatsApp, canais de transmissão e newsletters
+	if IsBroadcastOrStatus(jid) || IsBroadcastOrStatus(name) {
 		return false
 	}
 
@@ -34,7 +54,7 @@ func HasKnownName(name, jid string) bool {
 			return false
 		}
 	}
-	if strings.HasSuffix(name, "@s.whatsapp.net") || strings.HasSuffix(name, "@lid") || strings.HasSuffix(name, "@g.us") || strings.HasSuffix(name, "@newsletter") {
+	if strings.HasSuffix(name, "@s.whatsapp.net") || strings.HasSuffix(name, "@lid") || strings.HasSuffix(name, "@g.us") || strings.HasSuffix(name, "@newsletter") || strings.HasSuffix(name, "@broadcast") {
 		return false
 	}
 

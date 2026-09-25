@@ -167,6 +167,9 @@ func TestHasKnownName(t *testing.T) {
 		{"ID de grupo com hífen", "5514997386636-1460164132", "5514997386636-1460164132@g.us", false},
 		{"Nome vazio", "", "5514999998888@s.whatsapp.net", false},
 		{"Nome apenas espaços", "   ", "5514999998888@s.whatsapp.net", false},
+		{"Status WhatsApp", "Maria Fernanda", "status@broadcast", false},
+		{"Canal broadcast", "Avisos Gerais", "123456@broadcast", false},
+		{"Canal newsletter", "Notícias Tech", "120363243236802715@newsletter", false},
 	}
 
 	for _, tt := range tests {
@@ -229,6 +232,24 @@ func TestStore_ArchivedAndUnknownNumbers(t *testing.T) {
 		IsArchived:      false,
 	}
 
+	// 5. Chat de status do WhatsApp (não deve aparecer)
+	chatStatus := &Chat{
+		JID:             "status@broadcast",
+		Name:            "Maria Fernanda",
+		LastMessage:     "Status recente",
+		LastMessageTime: now.Add(3 * time.Minute),
+		IsArchived:      false,
+	}
+
+	// 6. Chat de newsletter/canal (não deve aparecer)
+	chatNewsletter := &Chat{
+		JID:             "120363243236802715@newsletter",
+		Name:            "Canal Tech",
+		LastMessage:     "Novidades de hoje",
+		LastMessageTime: now.Add(4 * time.Minute),
+		IsArchived:      false,
+	}
+
 	if err := store.UpsertChat(chatKnown); err != nil {
 		t.Fatalf("falha ao inserir chatKnown: %v", err)
 	}
@@ -240,6 +261,12 @@ func TestStore_ArchivedAndUnknownNumbers(t *testing.T) {
 	}
 	if err := store.UpsertChat(chatEmpty); err != nil {
 		t.Fatalf("falha ao inserir chatEmpty: %v", err)
+	}
+	if err := store.UpsertChat(chatStatus); err != nil {
+		t.Fatalf("falha ao inserir chatStatus: %v", err)
+	}
+	if err := store.UpsertChat(chatNewsletter); err != nil {
+		t.Fatalf("falha ao inserir chatNewsletter: %v", err)
 	}
 
 	// GetChats deve retornar APENAS o chatKnown

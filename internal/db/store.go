@@ -92,6 +92,10 @@ func (s *Store) migrate() error {
 		`)
 	}
 
+	// Remove status do WhatsApp, canais de transmissão e newsletters de local_chats e local_messages
+	_, _ = s.db.Exec(`DELETE FROM local_chats WHERE jid = 'status@broadcast' OR jid LIKE '%@broadcast' OR jid LIKE '%@newsletter'`)
+	_, _ = s.db.Exec(`DELETE FROM local_messages WHERE chat_jid = 'status@broadcast' OR chat_jid LIKE '%@broadcast' OR chat_jid LIKE '%@newsletter'`)
+
 	return nil
 }
 
@@ -318,6 +322,9 @@ func (s *Store) GetChats() ([]*Chat, error) {
 		SELECT jid, name, COALESCE(last_message, ''), last_message_time, is_group, is_archived, unread_count
 		FROM local_chats
 		WHERE is_archived = 0
+		  AND jid != 'status@broadcast'
+		  AND jid NOT LIKE '%@broadcast'
+		  AND jid NOT LIKE '%@newsletter'
 		  AND (last_message != '' AND last_message IS NOT NULL)
 		ORDER BY last_message_time DESC
 	`)
@@ -342,6 +349,9 @@ func (s *Store) GetChats() ([]*Chat, error) {
 
 // UpdateChatArchived atualiza o estado arquivado de uma conversa
 func (s *Store) UpdateChatArchived(chatJID string, archived bool) error {
+	if IsBroadcastOrStatus(chatJID) {
+		return nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -352,6 +362,9 @@ func (s *Store) UpdateChatArchived(chatJID string, archived bool) error {
 
 // UpsertChat insere ou atualiza informações básicas de uma conversa
 func (s *Store) UpsertChat(chat *Chat) error {
+	if IsBroadcastOrStatus(chat.JID) {
+		return nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -372,6 +385,9 @@ func (s *Store) UpsertChat(chat *Chat) error {
 
 // UpdateChatLastMessage atualiza a última mensagem e incrementa não lidas se aplicável
 func (s *Store) UpdateChatLastMessage(chatJID, name, msg string, t time.Time, isIncoming bool, isCurrentChat bool) error {
+	if IsBroadcastOrStatus(chatJID) {
+		return nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -434,6 +450,9 @@ func (s *Store) UpsertChatsBatch(chats []*Chat) error {
 	defer stmt.Close()
 
 	for _, chat := range chats {
+		if IsBroadcastOrStatus(chat.JID) {
+			continue
+		}
 		chatJID := s.canonicalizeJIDUnlocked(chat.JID)
 		if _, err := stmt.Exec(chatJID, chat.Name, chat.LastMessage, chat.LastMessageTime, chat.IsGroup, chat.IsArchived, chat.UnreadCount); err != nil {
 			return err
@@ -445,6 +464,9 @@ func (s *Store) UpsertChatsBatch(chats []*Chat) error {
 
 // SaveMessage armazena uma mensagem no banco de dados
 func (s *Store) SaveMessage(msg *Message) error {
+	if IsBroadcastOrStatus(msg.ChatJID) {
+		return nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -482,6 +504,9 @@ func (s *Store) SaveMessagesBatch(msgs []*Message) error {
 	defer stmt.Close()
 
 	for _, msg := range msgs {
+		if IsBroadcastOrStatus(msg.ChatJID) {
+			continue
+		}
 		chatJID := s.canonicalizeJIDUnlocked(msg.ChatJID)
 		senderJID := s.canonicalizeJIDUnlocked(msg.SenderJID)
 		if _, err := stmt.Exec(msg.ID, chatJID, senderJID, msg.SenderName, msg.Text, msg.Timestamp, msg.IsFromMe, msg.Status); err != nil {

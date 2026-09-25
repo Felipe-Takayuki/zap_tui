@@ -233,6 +233,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case whatsapp.MsgContactUpdated:
+		if db.IsBroadcastOrStatus(msg.JID) {
+			break
+		}
 		found := false
 		for _, c := range m.chats {
 			if c.JID == msg.JID {
@@ -574,6 +577,9 @@ func (m *Model) clearChatCache(chatJID string) {
 }
 
 func (m *Model) handleIncomingMessage(msg *db.Message) {
+	if db.IsBroadcastOrStatus(msg.ChatJID) {
+		return
+	}
 	msg.ChatJID = m.store.CanonicalizeJID(msg.ChatJID)
 	msg.SenderJID = m.store.CanonicalizeJID(msg.SenderJID)
 	m.messages[msg.ChatJID] = append(m.messages[msg.ChatJID], msg)
@@ -588,6 +594,9 @@ func (m *Model) handleIncomingMessage(msg *db.Message) {
 }
 
 func (m *Model) handleOutgoingMessage(msg *db.Message) {
+	if db.IsBroadcastOrStatus(msg.ChatJID) {
+		return
+	}
 	msg.ChatJID = m.store.CanonicalizeJID(msg.ChatJID)
 	msg.SenderJID = m.store.CanonicalizeJID(msg.SenderJID)
 	m.messages[msg.ChatJID] = append(m.messages[msg.ChatJID], msg)
@@ -603,6 +612,9 @@ func (m *Model) handleOutgoingMessage(msg *db.Message) {
 
 // updateChatInMemory atualiza a barra lateral instantaneamente na memória sem fazer queries pesadas no SQLite
 func (m *Model) updateChatInMemory(chatJID, name, text string, t time.Time, isIncoming bool) {
+	if db.IsBroadcastOrStatus(chatJID) {
+		return
+	}
 	chatJID = m.store.CanonicalizeJID(chatJID)
 	for i, c := range m.chats {
 		if c.JID == chatJID {

@@ -158,14 +158,14 @@ func (c *Client) handleEvent(rawEvt any) {
 		go c.syncInitialData()
 
 	case *events.PushName:
-		if evt.NewPushName != "" {
+		if evt.NewPushName != "" && !db.IsBroadcastOrStatus(evt.JID.String()) {
 			_, _, _ = c.cli.Store.Contacts.PutPushName(context.Background(), evt.JID, evt.NewPushName)
 			_ = c.store.UpdateChatName(evt.JID.String(), evt.NewPushName)
 			c.dispatch(MsgContactUpdated{JID: evt.JID.String(), Name: evt.NewPushName})
 		}
 
 	case *events.Contact:
-		if evt.Action != nil {
+		if evt.Action != nil && !db.IsBroadcastOrStatus(evt.JID.String()) {
 			name := evt.Action.GetFullName()
 			if name == "" {
 				name = evt.Action.GetFirstName()
@@ -193,14 +193,16 @@ func (c *Client) handleEvent(rawEvt any) {
 		go c.handleHistorySync(evt.Data)
 
 	case *events.Archive:
-		if evt.Action != nil {
+		if evt.Action != nil && !db.IsBroadcastOrStatus(evt.JID.String()) {
 			archived := evt.Action.GetArchived()
 			_ = c.store.UpdateChatArchived(evt.JID.String(), archived)
 			c.dispatch(MsgChatArchived{JID: evt.JID.String(), Archived: archived})
 		}
 
 	case *events.Message:
-		c.handleIncomingMessage(evt)
+		if !db.IsBroadcastOrStatus(evt.Info.Chat.String()) {
+			c.handleIncomingMessage(evt)
+		}
 	}
 }
 
@@ -322,6 +324,9 @@ func (c *Client) handleHistorySync(sync *waHistorySync.HistorySync) {
 
 	for _, conv := range sync.GetConversations() {
 		chatJIDStr := conv.GetID()
+		if db.IsBroadcastOrStatus(chatJIDStr) {
+			continue
+		}
 		chatJID, err := types.ParseJID(chatJIDStr)
 		if err != nil {
 			continue
@@ -408,6 +413,9 @@ func (c *Client) handleHistorySync(sync *waHistorySync.HistorySync) {
 
 // handleIncomingMessage trata mensagens em tempo real recebidas de outros ou de seus próprios dispositivos
 func (c *Client) handleIncomingMessage(evt *events.Message) {
+	if db.IsBroadcastOrStatus(evt.Info.Chat.String()) {
+		return
+	}
 	text := extractText(evt.Message)
 	if text == "" {
 		return
