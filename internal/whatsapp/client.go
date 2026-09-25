@@ -192,6 +192,13 @@ func (c *Client) handleEvent(rawEvt any) {
 	case *events.HistorySync:
 		go c.handleHistorySync(evt.Data)
 
+	case *events.Archive:
+		if evt.Action != nil {
+			archived := evt.Action.GetArchived()
+			_ = c.store.UpdateChatArchived(evt.JID.String(), archived)
+			c.dispatch(MsgChatArchived{JID: evt.JID.String(), Archived: archived})
+		}
+
 	case *events.Message:
 		c.handleIncomingMessage(evt)
 	}
@@ -201,6 +208,9 @@ func (c *Client) handleEvent(rawEvt any) {
 func (c *Client) syncInitialData() {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
+
+	// 0. Sincroniza status arquivado do whatsmeow_chat_settings se disponível
+	_ = c.store.SyncArchivedFromSettings()
 
 	// Inicia a sincronização de patches de AppState (onde a agenda e contatos são sincronizados)
 	go func() {
@@ -213,20 +223,26 @@ func (c *Client) syncInitialData() {
 
 	var chatsBatch []*db.Chat
 
-	// 1. Carregar grupos conhecidos
+	// 1. Carregar grupos conhecidos (apenas os que possuem nome legível conhecido)
 	groups, err := c.cli.GetJoinedGroups(ctx)
 	if err == nil {
 		for _, g := range groups {
-			chatsBatch = append(chatsBatch, &db.Chat{
-				JID:             g.JID.String(),
-				Name:            g.Name,
-				LastMessageTime: g.GroupCreated,
-				IsGroup:         true,
-			})
+			if g.Name != "" && db.HasKnownName(g.Name, g.JID.String()) {
+				chatsBatch = append(chatsBatch, &db.Chat{
+					JID:             g.JID.String(),
+					Name:            g.Name,
+					LastMessageTime: g.GroupCreated,
+					IsGroup:         true,
+				})
+			}
 		}
 	}
 
-	// 2. Carregar contatos já conhecidos no store do whatsmeow
+	if len(chatsBatch) > 0 {
+		_ = c.store.UpsertChatsBatch(chatsBatch)
+	}
+
+	// 2. Atualizar nomes dos contatos conhecidos nas conversas locais existentes
 	contacts, err := c.cli.Store.Contacts.GetAllContacts(ctx)
 	if err == nil {
 		for jid, info := range contacts {
@@ -240,23 +256,14 @@ func (c *Client) syncInitialData() {
 			if name == "" {
 				name = info.FirstName
 			}
-			if name == "" {
-				name = jid.User
+			// Atualiza o nome somente se for um nome legível conhecido
+			if name != "" && db.HasKnownName(name, jid.String()) {
+				_ = c.store.UpdateChatName(jid.String(), name)
 			}
-			chatsBatch = append(chatsBatch, &db.Chat{
-				JID:             jid.String(),
-				Name:            name,
-				LastMessageTime: time.Time{},
-				IsGroup:         jid.Server == types.GroupServer,
-			})
 		}
 	}
 
-	if len(chatsBatch) > 0 {
-		_ = c.store.UpsertChatsBatch(chatsBatch)
-	}
-
-	// 3. Emitir lista atualizada de conversas locais
+	// 3. Emitir lista atualizada de conversas locais filtradas
 	chats, err := c.store.GetChats()
 	if err == nil && len(chats) > 0 {
 		c.dispatch(MsgChatsLoaded{Chats: chats})
@@ -376,6 +383,7 @@ func (c *Client) handleHistorySync(sync *waHistorySync.HistorySync) {
 			LastMessage:     lastMsgText,
 			LastMessageTime: lastMsgTime,
 			IsGroup:         chatJID.Server == types.GroupServer,
+			IsArchived:      conv.GetArchived(),
 		})
 	}
 

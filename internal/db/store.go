@@ -43,6 +43,7 @@ func (s *Store) migrate() error {
 		last_message TEXT,
 		last_message_time DATETIME NOT NULL,
 		is_group BOOLEAN NOT NULL DEFAULT 0,
+		is_archived BOOLEAN NOT NULL DEFAULT 0,
 		unread_count INTEGER NOT NULL DEFAULT 0
 	);
 	CREATE INDEX IF NOT EXISTS idx_chats_time ON local_chats(last_message_time DESC);
@@ -59,18 +60,55 @@ func (s *Store) migrate() error {
 	);
 	CREATE INDEX IF NOT EXISTS idx_messages_chat_ts ON local_messages(chat_jid, timestamp);
 	`
-	_, err := s.db.Exec(query)
-	return err
+	if _, err := s.db.Exec(query); err != nil {
+		return err
+	}
+
+	// Adiciona a coluna is_archived caso a tabela local_chats já existisse anteriormente sem ela
+	_, _ = s.db.Exec(`ALTER TABLE local_chats ADD COLUMN is_archived BOOLEAN NOT NULL DEFAULT 0`)
+
+	// Limpa contatos vazios fantasmas gerados em versões anteriores (sem mensagens e com timestamp zerado)
+	_, _ = s.db.Exec(`DELETE FROM local_chats WHERE (last_message IS NULL OR last_message = '') AND (last_message_time <= '1971-01-01' OR last_message_time LIKE '0001-01-01%')`)
+
+	// Sincroniza conversas arquivadas do whatsmeow_chat_settings se a tabela existir
+	var tableExists int
+	_ = s.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='whatsmeow_chat_settings'`).Scan(&tableExists)
+	if tableExists > 0 {
+		_, _ = s.db.Exec(`UPDATE local_chats SET is_archived = 1 WHERE jid IN (SELECT chat_jid FROM whatsmeow_chat_settings WHERE archived = 1)`)
+	}
+
+	return nil
 }
 
-// GetChats retorna todas as conversas ordenadas pela data da última mensagem
+// SyncArchivedFromSettings sincroniza o estado de arquivamento a partir da tabela do whatsmeow
+func (s *Store) SyncArchivedFromSettings() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var tableExists int
+	_ = s.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='whatsmeow_chat_settings'`).Scan(&tableExists)
+	if tableExists > 0 {
+		_, err := s.db.Exec(`
+			UPDATE local_chats 
+			SET is_archived = 1 
+			WHERE jid IN (SELECT chat_jid FROM whatsmeow_chat_settings WHERE archived = 1)
+		`)
+		return err
+	}
+	return nil
+}
+
+// GetChats retorna todas as conversas ativas e conhecidas ordenadas pela data da última mensagem
+// (oculta números desconhecidos sem nome e conversas arquivadas)
 func (s *Store) GetChats() ([]*Chat, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	rows, err := s.db.Query(`
-		SELECT jid, name, COALESCE(last_message, ''), last_message_time, is_group, unread_count
+		SELECT jid, name, COALESCE(last_message, ''), last_message_time, is_group, is_archived, unread_count
 		FROM local_chats
+		WHERE is_archived = 0
+		  AND (last_message != '' AND last_message IS NOT NULL)
 		ORDER BY last_message_time DESC
 	`)
 	if err != nil {
@@ -81,12 +119,24 @@ func (s *Store) GetChats() ([]*Chat, error) {
 	var chats []*Chat
 	for rows.Next() {
 		var c Chat
-		if err := rows.Scan(&c.JID, &c.Name, &c.LastMessage, &c.LastMessageTime, &c.IsGroup, &c.UnreadCount); err != nil {
+		if err := rows.Scan(&c.JID, &c.Name, &c.LastMessage, &c.LastMessageTime, &c.IsGroup, &c.IsArchived, &c.UnreadCount); err != nil {
 			return nil, err
 		}
-		chats = append(chats, &c)
+		// Filtra números desconhecidos (exibe somente contatos com nomes conhecidos ou grupos identificados)
+		if HasKnownName(c.Name, c.JID) {
+			chats = append(chats, &c)
+		}
 	}
 	return chats, nil
+}
+
+// UpdateChatArchived atualiza o estado arquivado de uma conversa
+func (s *Store) UpdateChatArchived(chatJID string, archived bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	_, err := s.db.Exec(`UPDATE local_chats SET is_archived = ? WHERE jid = ?`, archived, chatJID)
+	return err
 }
 
 // UpsertChat insere ou atualiza informações básicas de uma conversa
@@ -95,15 +145,16 @@ func (s *Store) UpsertChat(chat *Chat) error {
 	defer s.mu.Unlock()
 
 	query := `
-	INSERT INTO local_chats (jid, name, last_message, last_message_time, is_group, unread_count)
-	VALUES (?, ?, ?, ?, ?, ?)
+	INSERT INTO local_chats (jid, name, last_message, last_message_time, is_group, is_archived, unread_count)
+	VALUES (?, ?, ?, ?, ?, ?, ?)
 	ON CONFLICT(jid) DO UPDATE SET
 		name = CASE WHEN excluded.name != '' THEN excluded.name ELSE local_chats.name END,
 		last_message = CASE WHEN excluded.last_message != '' THEN excluded.last_message ELSE local_chats.last_message END,
 		last_message_time = MAX(local_chats.last_message_time, excluded.last_message_time),
-		is_group = excluded.is_group
+		is_group = excluded.is_group,
+		is_archived = CASE WHEN excluded.is_archived != 0 THEN excluded.is_archived ELSE local_chats.is_archived END
 	`
-	_, err := s.db.Exec(query, chat.JID, chat.Name, chat.LastMessage, chat.LastMessageTime, chat.IsGroup, chat.UnreadCount)
+	_, err := s.db.Exec(query, chat.JID, chat.Name, chat.LastMessage, chat.LastMessageTime, chat.IsGroup, chat.IsArchived, chat.UnreadCount)
 	return err
 }
 
@@ -154,13 +205,14 @@ func (s *Store) UpsertChatsBatch(chats []*Chat) error {
 	defer func() { _ = tx.Rollback() }()
 
 	stmt, err := tx.Prepare(`
-	INSERT INTO local_chats (jid, name, last_message, last_message_time, is_group, unread_count)
-	VALUES (?, ?, ?, ?, ?, ?)
+	INSERT INTO local_chats (jid, name, last_message, last_message_time, is_group, is_archived, unread_count)
+	VALUES (?, ?, ?, ?, ?, ?, ?)
 	ON CONFLICT(jid) DO UPDATE SET
 		name = CASE WHEN excluded.name != '' THEN excluded.name ELSE local_chats.name END,
 		last_message = CASE WHEN excluded.last_message != '' THEN excluded.last_message ELSE local_chats.last_message END,
 		last_message_time = MAX(local_chats.last_message_time, excluded.last_message_time),
-		is_group = excluded.is_group
+		is_group = excluded.is_group,
+		is_archived = CASE WHEN excluded.is_archived != 0 THEN excluded.is_archived ELSE local_chats.is_archived END
 	`)
 	if err != nil {
 		return err
@@ -168,7 +220,7 @@ func (s *Store) UpsertChatsBatch(chats []*Chat) error {
 	defer stmt.Close()
 
 	for _, chat := range chats {
-		if _, err := stmt.Exec(chat.JID, chat.Name, chat.LastMessage, chat.LastMessageTime, chat.IsGroup, chat.UnreadCount); err != nil {
+		if _, err := stmt.Exec(chat.JID, chat.Name, chat.LastMessage, chat.LastMessageTime, chat.IsGroup, chat.IsArchived, chat.UnreadCount); err != nil {
 			return err
 		}
 	}
@@ -269,8 +321,8 @@ func (s *Store) GetChat(chatJID string) (*Chat, error) {
 	defer s.mu.RUnlock()
 
 	var c Chat
-	query := `SELECT jid, name, COALESCE(last_message, ''), last_message_time, is_group, unread_count FROM local_chats WHERE jid = ?`
-	err := s.db.QueryRow(query, chatJID).Scan(&c.JID, &c.Name, &c.LastMessage, &c.LastMessageTime, &c.IsGroup, &c.UnreadCount)
+	query := `SELECT jid, name, COALESCE(last_message, ''), last_message_time, is_group, is_archived, unread_count FROM local_chats WHERE jid = ?`
+	err := s.db.QueryRow(query, chatJID).Scan(&c.JID, &c.Name, &c.LastMessage, &c.LastMessageTime, &c.IsGroup, &c.IsArchived, &c.UnreadCount)
 	if err != nil {
 		return nil, err
 	}

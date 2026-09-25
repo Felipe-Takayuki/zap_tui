@@ -146,3 +146,129 @@ func TestStore_Batches(t *testing.T) {
 		t.Fatalf("esperado 35 mensagens carregadas com limite, obtido %d", len(loadedMsgs))
 	}
 }
+
+func TestHasKnownName(t *testing.T) {
+	tests := []struct {
+		name     string
+		chatName string
+		jid      string
+		expected bool
+	}{
+		{"Nome com acento", "Mãe Érica", "5514999998888@s.whatsapp.net", true},
+		{"Nome com emoji", "Ehdward 🧐", "5514999998888@s.whatsapp.net", true},
+		{"Grupo com nome", "Grupo de Estudos 🚀", "1203630283921@g.us", true},
+		{"Nome alfanumérico", "Padaria 24h", "5514999998888@s.whatsapp.net", true},
+		{"Número puro", "5514999998888", "5514999998888@s.whatsapp.net", false},
+		{"Número formatado", "+55 (14) 99999-8888", "5514999998888@s.whatsapp.net", false},
+		{"LID numérico", "186664060227632", "186664060227632@lid", false},
+		{"JID completo de usuário", "5514999998888@s.whatsapp.net", "5514999998888@s.whatsapp.net", false},
+		{"JID completo de LID", "186664060227632@lid", "186664060227632@lid", false},
+		{"JID de grupo sem nome", "120363418134402959@g.us", "120363418134402959@g.us", false},
+		{"ID de grupo com hífen", "5514997386636-1460164132", "5514997386636-1460164132@g.us", false},
+		{"Nome vazio", "", "5514999998888@s.whatsapp.net", false},
+		{"Nome apenas espaços", "   ", "5514999998888@s.whatsapp.net", false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := HasKnownName(tt.chatName, tt.jid)
+			if got != tt.expected {
+				t.Errorf("HasKnownName(%q, %q) = %v; esperado %v", tt.chatName, tt.jid, got, tt.expected)
+			}
+		})
+	}
+}
+
+func TestStore_ArchivedAndUnknownNumbers(t *testing.T) {
+	tempDB := "test_archived_filter.sqlite"
+	defer os.Remove(tempDB)
+	defer os.Remove(tempDB + "-wal")
+	defer os.Remove(tempDB + "-shm")
+
+	store, err := NewStore(tempDB)
+	if err != nil {
+		t.Fatalf("falha ao criar banco de teste: %v", err)
+	}
+	defer store.Close()
+
+	now := time.Now()
+
+	// 1. Chat normal com nome conhecido e mensagem ativa
+	chatKnown := &Chat{
+		JID:             "5514999991111@s.whatsapp.net",
+		Name:            "Amigo Conhecido",
+		LastMessage:     "E aí!",
+		LastMessageTime: now,
+		IsArchived:      false,
+	}
+
+	// 2. Chat arquivado com nome conhecido e mensagem ativa
+	chatArchived := &Chat{
+		JID:             "5514999992222@s.whatsapp.net",
+		Name:            "Grupo Arquivado",
+		LastMessage:     "Silêncio...",
+		LastMessageTime: now.Add(1 * time.Minute),
+		IsArchived:      true,
+	}
+
+	// 3. Chat com número desconhecido (sem nome conhecido)
+	chatUnknown := &Chat{
+		JID:             "5514999993333@s.whatsapp.net",
+		Name:            "5514999993333",
+		LastMessage:     "Oferta imperdível!",
+		LastMessageTime: now.Add(2 * time.Minute),
+		IsArchived:      false,
+	}
+
+	// 4. Chat fantasma sem mensagens (não deve aparecer)
+	chatEmpty := &Chat{
+		JID:             "5514999994444@s.whatsapp.net",
+		Name:            "Contato Sem Mensagem",
+		LastMessage:     "",
+		LastMessageTime: time.Time{},
+		IsArchived:      false,
+	}
+
+	if err := store.UpsertChat(chatKnown); err != nil {
+		t.Fatalf("falha ao inserir chatKnown: %v", err)
+	}
+	if err := store.UpsertChat(chatArchived); err != nil {
+		t.Fatalf("falha ao inserir chatArchived: %v", err)
+	}
+	if err := store.UpsertChat(chatUnknown); err != nil {
+		t.Fatalf("falha ao inserir chatUnknown: %v", err)
+	}
+	if err := store.UpsertChat(chatEmpty); err != nil {
+		t.Fatalf("falha ao inserir chatEmpty: %v", err)
+	}
+
+	// GetChats deve retornar APENAS o chatKnown
+	chats, err := store.GetChats()
+	if err != nil {
+		t.Fatalf("GetChats falhou: %v", err)
+	}
+	if len(chats) != 1 {
+		t.Fatalf("esperado exatamente 1 chat visível, obtido %d", len(chats))
+	}
+	if chats[0].JID != chatKnown.JID {
+		t.Errorf("esperado chat %s, obtido %s", chatKnown.JID, chats[0].JID)
+	}
+
+	// Ao desarquivar chatArchived, ele deve passar a aparecer
+	if err := store.UpdateChatArchived(chatArchived.JID, false); err != nil {
+		t.Fatalf("falha ao desarquivar: %v", err)
+	}
+	chats, _ = store.GetChats()
+	if len(chats) != 2 {
+		t.Fatalf("esperado 2 chats após desarquivar, obtido %d", len(chats))
+	}
+
+	// Ao renomear chatUnknown para um nome conhecido, ele passa a aparecer
+	if err := store.UpdateChatName(chatUnknown.JID, "Novo Contato Salvo"); err != nil {
+		t.Fatalf("falha ao renomear: %v", err)
+	}
+	chats, _ = store.GetChats()
+	if len(chats) != 3 {
+		t.Fatalf("esperado 3 chats após renomear contato, obtido %d", len(chats))
+	}
+}

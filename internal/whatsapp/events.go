@@ -48,3 +48,9 @@ type MsgContactUpdated struct {
 	JID  string
 	Name string
 }
+
+// MsgChatArchived é despachado quando uma conversa é arquivada ou desarquivada
+type MsgChatArchived struct {
+	JID      string
+	Archived bool
+}

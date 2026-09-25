@@ -160,15 +160,67 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case whatsapp.MsgNewMessage:
 		m.handleIncomingMessage(msg.Message)
 
+	case whatsapp.MsgChatArchived:
+		if msg.Archived {
+			// Se o chat foi arquivado, remove da lista de exibição ativa
+			foundIdx := -1
+			for i, c := range m.chats {
+				if c.JID == msg.JID {
+					foundIdx = i
+					break
+				}
+			}
+			if foundIdx != -1 {
+				m.chats = append(m.chats[:foundIdx], m.chats[foundIdx+1:]...)
+				if m.selectedChatIdx >= len(m.chats) && len(m.chats) > 0 {
+					m.selectedChatIdx = len(m.chats) - 1
+				}
+				if m.activeChat != nil && m.activeChat.JID == msg.JID {
+					if len(m.chats) > 0 {
+						cmds = append(cmds, m.selectChat(m.selectedChatIdx, false))
+					} else {
+						m.activeChat = nil
+						m.refreshViewport()
+					}
+				}
+			}
+		} else {
+			// Se o chat foi desarquivado, recarrega e insere caso tenha nome conhecido
+			if chat, err := m.store.GetChat(msg.JID); err == nil && chat != nil {
+				chat.IsArchived = false
+				if db.HasKnownName(chat.Name, chat.JID) {
+					alreadyIn := false
+					for _, c := range m.chats {
+						if c.JID == msg.JID {
+							alreadyIn = true
+							break
+						}
+					}
+					if !alreadyIn {
+						m.chats = append([]*db.Chat{chat}, m.chats...)
+					}
+				}
+			}
+		}
+
 	case whatsapp.MsgContactUpdated:
+		found := false
 		for _, c := range m.chats {
 			if c.JID == msg.JID {
 				c.Name = msg.Name
+				found = true
 				break
 			}
 		}
 		if m.activeChat != nil && m.activeChat.JID == msg.JID {
 			m.activeChat.Name = msg.Name
+		}
+		// Se não estava na lista (número desconhecido que agora ganhou um nome conhecido)
+		if !found && db.HasKnownName(msg.Name, msg.JID) {
+			if chat, err := m.store.GetChat(msg.JID); err == nil && chat != nil && !chat.IsArchived {
+				chat.Name = msg.Name
+				m.chats = append([]*db.Chat{chat}, m.chats...)
+			}
 		}
 
 	case MsgSendResult:
@@ -437,7 +489,20 @@ func (m *Model) updateChatInMemory(chatJID, name, text string, t time.Time, isIn
 		}
 	}
 
-	// Chat novo que ainda não estava na lista
+	// Chat novo que ainda não estava na lista ativa
+	// Se for conversa arquivada ou número desconhecido sem nome, NÃO adiciona à lista visível
+	if chat, err := m.store.GetChat(chatJID); err == nil && chat != nil {
+		if chat.IsArchived {
+			return
+		}
+		if name == "" || name == "Você" {
+			name = chat.Name
+		}
+	}
+	if !db.HasKnownName(name, chatJID) {
+		return
+	}
+
 	newChat := &db.Chat{
 		JID:             chatJID,
 		Name:            name,
@@ -472,16 +537,23 @@ func (m *Model) handleInputSubmit(inputVal string) tea.Cmd {
 	}
 
 	if strings.HasPrefix(inputVal, "/new ") {
-		phone := strings.TrimSpace(strings.TrimPrefix(inputVal, "/new "))
+		args := strings.TrimSpace(strings.TrimPrefix(inputVal, "/new "))
+		parts := strings.SplitN(args, " ", 2)
+		phone := parts[0]
 		targetJID, err := whatsapp.ParseTargetJID(phone)
 		if err != nil {
 			m.status = "Número inválido: " + err.Error()
 			return nil
 		}
 
+		chatName := targetJID.User
+		if len(parts) > 1 && strings.TrimSpace(parts[1]) != "" {
+			chatName = strings.TrimSpace(parts[1])
+		}
+
 		newChat := &db.Chat{
 			JID:             targetJID.String(),
-			Name:            targetJID.User,
+			Name:            chatName,
 			LastMessage:     "",
 			LastMessageTime: time.Now(),
 		}
@@ -503,11 +575,16 @@ func (m *Model) handleInputSubmit(inputVal string) tea.Cmd {
 		}
 		_ = m.store.UpdateChatName(m.activeChat.JID, newName)
 		m.activeChat.Name = newName
+		found := false
 		for _, c := range m.chats {
 			if c.JID == m.activeChat.JID {
 				c.Name = newName
+				found = true
 				break
 			}
+		}
+		if !found && db.HasKnownName(newName, m.activeChat.JID) {
+			m.chats = append([]*db.Chat{m.activeChat}, m.chats...)
 		}
 		m.status = "Contato renomeado para: " + newName
 		return nil
