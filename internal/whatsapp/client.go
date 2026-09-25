@@ -268,8 +268,9 @@ func (c *Client) syncInitialData() {
 		}
 	}
 
-	// 3. Re-consolida e emite lista atualizada de conversas locais filtradas
+	// 3. Re-consolida e emite lista atualizada de conversas locais filtradas e ordenadas
 	_ = c.store.ConsolidateLIDChats()
+	_ = c.store.SyncChatTimestamps()
 	chats, err := c.store.GetChats()
 	if err == nil && len(chats) > 0 {
 		c.dispatch(MsgChatsLoaded{Chats: chats})
@@ -383,7 +384,9 @@ func (c *Client) handleHistorySync(sync *waHistorySync.HistorySync) {
 		}
 
 		if lastMsgTime.IsZero() {
-			lastMsgTime = time.Now()
+			if conv.GetConversationTimestamp() > 0 {
+				lastMsgTime = time.Unix(int64(conv.GetConversationTimestamp()), 0)
+			}
 		}
 
 		chatsBatch = append(chatsBatch, &db.Chat{
@@ -403,6 +406,9 @@ func (c *Client) handleHistorySync(sync *waHistorySync.HistorySync) {
 	if len(chatsBatch) > 0 {
 		_ = c.store.UpsertChatsBatch(chatsBatch)
 	}
+
+	// Sincroniza timestamps com as mensagens reais para ordenar pelos mais recentes
+	_ = c.store.SyncChatTimestamps()
 
 	// Recarrega conversas para a UI
 	chats, err := c.store.GetChats()

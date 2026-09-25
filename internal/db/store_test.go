@@ -96,6 +96,59 @@ func TestStore_ChatsAndMessages(t *testing.T) {
 	}
 }
 
+func TestStore_MostRecentOrdering(t *testing.T) {
+	tempDB := "test_ordering.sqlite"
+	defer os.Remove(tempDB)
+	defer os.Remove(tempDB + "-wal")
+	defer os.Remove(tempDB + "-shm")
+
+	store, err := NewStore(tempDB)
+	if err != nil {
+		t.Fatalf("falha ao criar banco de teste: %v", err)
+	}
+	defer store.Close()
+
+	t1 := time.Now().Add(-2 * time.Hour).Truncate(time.Second)
+	t2 := time.Now().Add(-1 * time.Hour).Truncate(time.Second)
+	t3 := time.Now().Truncate(time.Second)
+
+	chat1 := &Chat{JID: "5511911111111@s.whatsapp.net", Name: "Chat Um", LastMessage: "Antigo", LastMessageTime: t1}
+	chat2 := &Chat{JID: "5511922222222@s.whatsapp.net", Name: "Chat Dois", LastMessage: "Intermediário", LastMessageTime: t2}
+	chat3 := &Chat{JID: "5511933333333@s.whatsapp.net", Name: "Chat Tres", LastMessage: "Mais Recente", LastMessageTime: t3}
+
+	_ = store.UpsertChat(chat1)
+	_ = store.UpsertChat(chat2)
+	_ = store.UpsertChat(chat3)
+
+	chats, err := store.GetChats()
+	if err != nil || len(chats) != 3 {
+		t.Fatalf("esperado 3 chats, obtido %d (err: %v)", len(chats), err)
+	}
+	if chats[0].JID != chat3.JID || chats[1].JID != chat2.JID || chats[2].JID != chat1.JID {
+		t.Errorf("ordem incorreta de chats por data mais recente: [0]=%s, [1]=%s, [2]=%s", chats[0].Name, chats[1].Name, chats[2].Name)
+	}
+
+	// Enviamos uma mensagem nova no chat1 tornando-o o mais recente de todos
+	t4 := time.Now().Add(10 * time.Minute).Truncate(time.Second)
+	msgNew := &Message{
+		ID:        "M-NEW",
+		ChatJID:   chat1.JID,
+		SenderJID: chat1.JID,
+		Text:      "Nova mensagem agora!",
+		Timestamp: t4,
+	}
+	_ = store.SaveMessage(msgNew)
+	_ = store.UpdateChatLastMessage(chat1.JID, chat1.Name, msgNew.Text, msgNew.Timestamp, true, false)
+
+	chats, err = store.GetChats()
+	if err != nil || len(chats) != 3 {
+		t.Fatalf("esperado 3 chats, obtido %d", len(chats))
+	}
+	if chats[0].JID != chat1.JID {
+		t.Errorf("esperado chat1 no topo após nova mensagem, mas [0]=%s", chats[0].Name)
+	}
+}
+
 func TestStore_Batches(t *testing.T) {
 	tempDB := "test_batch.sqlite"
 	defer os.Remove(tempDB)

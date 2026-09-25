@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -104,6 +105,9 @@ func (m *Model) Init() tea.Cmd {
 	chats, err := m.store.GetChats()
 	if err == nil && len(chats) > 0 {
 		m.chats = chats
+		sort.SliceStable(m.chats, func(i, j int) bool {
+			return m.chats[i].LastMessageTime.After(m.chats[j].LastMessageTime)
+		})
 		m.selectedChatIdx = 0
 		curChats := m.currentChats()
 		if len(curChats) == 0 {
@@ -155,6 +159,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case whatsapp.MsgChatsLoaded:
 		m.chats = msg.Chats
+		sort.SliceStable(m.chats, func(i, j int) bool {
+			return m.chats[i].LastMessageTime.After(m.chats[j].LastMessageTime)
+		})
 		if m.activeChat == nil && len(m.chats) > 0 {
 			curChats := m.currentChats()
 			if len(curChats) == 0 {

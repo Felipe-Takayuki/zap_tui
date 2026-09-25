@@ -96,7 +96,46 @@ func (s *Store) migrate() error {
 	_, _ = s.db.Exec(`DELETE FROM local_chats WHERE jid = 'status@broadcast' OR jid LIKE '%@broadcast' OR jid LIKE '%@newsletter'`)
 	_, _ = s.db.Exec(`DELETE FROM local_messages WHERE chat_jid = 'status@broadcast' OR chat_jid LIKE '%@broadcast' OR chat_jid LIKE '%@newsletter'`)
 
+	// Limpa conversas fantasmas que não possuem nenhuma mensagem no histórico
+	_, _ = s.db.Exec(`DELETE FROM local_chats WHERE (last_message IS NULL OR last_message = '') AND NOT EXISTS (SELECT 1 FROM local_messages WHERE chat_jid = local_chats.jid)`)
+
+	// Recalcula e sincroniza o timestamp da última mensagem de cada conversa com as mensagens reais
+	_ = s.syncChatTimestampsUnlocked()
+
 	return nil
+}
+
+// SyncChatTimestamps recalcula e atualiza o last_message_time e last_message de todas as conversas
+// para coincidir com a mensagem mais recente existente em local_messages
+func (s *Store) SyncChatTimestamps() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.syncChatTimestampsUnlocked()
+}
+
+func (s *Store) syncChatTimestampsUnlocked() error {
+	_, err := s.db.Exec(`
+		UPDATE local_chats
+		SET 
+			last_message_time = (
+				SELECT timestamp 
+				FROM local_messages 
+				WHERE chat_jid = local_chats.jid 
+				ORDER BY timestamp DESC 
+				LIMIT 1
+			),
+			last_message = (
+				SELECT text 
+				FROM local_messages 
+				WHERE chat_jid = local_chats.jid 
+				ORDER BY timestamp DESC 
+				LIMIT 1
+			)
+		WHERE EXISTS (
+			SELECT 1 FROM local_messages WHERE chat_jid = local_chats.jid
+		);
+	`)
+	return err
 }
 
 // CanonicalizeJID converte um JID @lid para o respectivo JID @s.whatsapp.net caso mapeado
@@ -312,22 +351,33 @@ func (s *Store) SyncArchivedFromSettings() error {
 	return nil
 }
 
-// GetChats retorna todas as conversas ativas e conhecidas ordenadas pela data da última mensagem
-// (oculta números desconhecidos sem nome e conversas arquivadas)
+// GetChats retorna todas as conversas ativas e conhecidas ordenadas rigorosamente pela data da mensagem mais recente
+// (oculta números desconhecidos sem nome, conversas arquivadas e canais de status)
 func (s *Store) GetChats() ([]*Chat, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	rows, err := s.db.Query(`
-		SELECT jid, name, COALESCE(last_message, ''), last_message_time, is_group, is_archived, unread_count
-		FROM local_chats
-		WHERE is_archived = 0
-		  AND jid != 'status@broadcast'
-		  AND jid NOT LIKE '%@broadcast'
-		  AND jid NOT LIKE '%@newsletter'
-		  AND (last_message != '' AND last_message IS NOT NULL)
-		ORDER BY last_message_time DESC
-	`)
+	query := `
+		SELECT 
+			c.jid, 
+			c.name, 
+			COALESCE(NULLIF(c.last_message, ''), (SELECT m.text FROM local_messages m WHERE m.chat_jid = c.jid ORDER BY m.timestamp DESC LIMIT 1), '') AS last_message,
+			COALESCE((SELECT MAX(m.timestamp) FROM local_messages m WHERE m.chat_jid = c.jid), c.last_message_time) AS effective_time,
+			c.is_group, 
+			c.is_archived, 
+			c.unread_count
+		FROM local_chats c
+		WHERE c.is_archived = 0
+		  AND c.jid != 'status@broadcast'
+		  AND c.jid NOT LIKE '%@broadcast'
+		  AND c.jid NOT LIKE '%@newsletter'
+		  AND (
+		      (c.last_message != '' AND c.last_message IS NOT NULL)
+		      OR EXISTS (SELECT 1 FROM local_messages m WHERE m.chat_jid = c.jid AND m.text != '')
+		  )
+		ORDER BY effective_time DESC
+	`
+	rows, err := s.db.Query(query)
 	if err != nil {
 		return nil, err
 	}
@@ -336,15 +386,45 @@ func (s *Store) GetChats() ([]*Chat, error) {
 	var chats []*Chat
 	for rows.Next() {
 		var c Chat
-		if err := rows.Scan(&c.JID, &c.Name, &c.LastMessage, &c.LastMessageTime, &c.IsGroup, &c.IsArchived, &c.UnreadCount); err != nil {
+		var rawTime any
+		if err := rows.Scan(&c.JID, &c.Name, &c.LastMessage, &rawTime, &c.IsGroup, &c.IsArchived, &c.UnreadCount); err != nil {
 			return nil, err
 		}
+		c.LastMessageTime = parseSQLiteTime(rawTime)
 		// Filtra números desconhecidos (exibe somente contatos com nomes conhecidos ou grupos identificados)
 		if HasKnownName(c.Name, c.JID) {
 			chats = append(chats, &c)
 		}
 	}
 	return chats, nil
+}
+
+func parseSQLiteTime(v any) time.Time {
+	switch val := v.(type) {
+	case time.Time:
+		return val
+	case string:
+		clean := val
+		if idx := strings.Index(clean, " m="); idx != -1 {
+			clean = clean[:idx]
+		}
+		layouts := []string{
+			"2006-01-02 15:04:05.999999999 -0700 MST",
+			"2006-01-02 15:04:05.999999999 -0700 -07",
+			"2006-01-02 15:04:05 -0700 MST",
+			"2006-01-02 15:04:05 -0700 -07",
+			time.RFC3339Nano,
+			time.RFC3339,
+			"2006-01-02 15:04:05",
+			"2006-01-02",
+		}
+		for _, layout := range layouts {
+			if t, err := time.Parse(layout, clean); err == nil {
+				return t
+			}
+		}
+	}
+	return time.Time{}
 }
 
 // UpdateChatArchived atualiza o estado arquivado de uma conversa
