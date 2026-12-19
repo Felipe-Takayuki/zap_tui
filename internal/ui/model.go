@@ -3,17 +3,22 @@ package ui
 import (
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
+	"zap_tui/internal/clipboard"
 	"zap_tui/internal/db"
 	"zap_tui/internal/ui/components"
 	"zap_tui/internal/ui/views"
 	"zap_tui/internal/whatsapp"
 
+	"github.com/charmbracelet/bubbles/key"
+	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"go.mau.fi/whatsmeow/types"
 )
 
@@ -37,6 +42,20 @@ type MsgSendResult struct {
 type MsgLoadedMessages struct {
 	ChatJID  string
 	Messages []*db.Message
+}
+
+// MsgClipboardPasted transporta texto lido da área de transferência
+type MsgClipboardPasted struct {
+	Text      string
+	ForSearch bool
+	Err       error
+}
+
+// MsgClipboardCopied transporta o resultado da cópia para a área de transferência
+type MsgClipboardCopied struct {
+	Preview string
+	Label   string
+	Err     error
 }
 
 // Model é o modelo raiz do Bubble Tea
@@ -63,21 +82,44 @@ type Model struct {
 	preSearchChat *db.Chat
 
 	vp    viewport.Model
-	input textinput.Model
+	input textarea.Model
 
 	width  int
 	height int
 
-	client *whatsapp.Client
-	store  *db.Store
+	clipboard clipboard.Provider
+	client    *whatsapp.Client
+	store     *db.Store
+}
+
+// SetClipboard permite injetar um Provider de área de transferência (ex.: em testes)
+func (m *Model) SetClipboard(p clipboard.Provider) {
+	m.clipboard = p
 }
 
 // NewModel inicializa o modelo da interface
 func NewModel(client *whatsapp.Client, store *db.Store) *Model {
-	ti := textinput.New()
-	ti.Placeholder = "Digite uma mensagem, Ctrl+F para buscar contato, ou /help..."
-	ti.CharLimit = 2048
-	ti.Prompt = "💬 "
+	ta := textarea.New()
+	ta.Placeholder = "Digite uma mensagem, Ctrl+V colar, Ctrl+F buscar, ou /help..."
+	ta.CharLimit = 4096
+	ta.ShowLineNumbers = false
+	ta.EndOfBufferCharacter = ' '
+	ta.MaxHeight = 0
+	ta.MaxWidth = 0
+	ta.SetPromptFunc(3, func(lineIdx int) string {
+		if lineIdx == 0 {
+			return "💬 "
+		}
+		return "   "
+	})
+	ta.FocusedStyle.CursorLine = lipgloss.NewStyle()
+	ta.BlurredStyle.CursorLine = lipgloss.NewStyle()
+	ta.KeyMap.InsertNewline = key.NewBinding(key.WithKeys("alt+enter", "ctrl+j"))
+	ta.KeyMap.CharacterForward = key.NewBinding(key.WithKeys("right"))
+	ta.KeyMap.Paste.SetEnabled(false)
+	ta.SetHeight(1)
+	ta.SetWidth(54)
+	ta.Focus()
 
 	si := textinput.New()
 	si.Placeholder = "Pesquisar contato..."
@@ -101,14 +143,14 @@ func NewModel(client *whatsapp.Client, store *db.Store) *Model {
 		renderedCache: make(map[string]string),
 		searchInput:   si,
 		vp:            vp,
-		input:         ti,
+		input:         ta,
+		clipboard:     clipboard.NewSystemProvider(),
 		client:        client,
 		store:         store,
 		width:         80,
 		height:        24,
 	}
 
-	ti.Focus()
 	return m
 }
 
@@ -136,10 +178,10 @@ func (m *Model) Init() tea.Cmd {
 				m.activeTab = 3
 			}
 		}
-		return tea.Batch(m.selectChat(0, false), textinput.Blink)
+		return tea.Batch(m.selectChat(0, false), textarea.Blink)
 	}
 
-	return textinput.Blink
+	return textarea.Blink
 }
 
 // Update processa todos os eventos e mensagens no loop do Bubble Tea
@@ -327,10 +369,68 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.handleOutgoingMessage(msg.Message)
 		}
 
+	case MsgClipboardPasted:
+		if msg.Err != nil {
+			m.status = fmt.Sprintf("Erro ao colar: %v", msg.Err)
+		} else if msg.Text == "" {
+			m.status = "Área de transferência vazia"
+		} else {
+			clean := clipboard.NormalizeLineEndings(msg.Text)
+			if msg.ForSearch && m.focus == views.FocusSearch {
+				flat := strings.ReplaceAll(clean, "\n", " ")
+				m.searchInput.SetValue(m.searchInput.Value() + flat)
+				m.searchInput.CursorEnd()
+				m.updateSearchResults()
+				if prevCmd := m.previewSelectedSearchChat(); prevCmd != nil {
+					cmds = append(cmds, prevCmd)
+				}
+			} else {
+				m.focus = views.FocusInput
+				cmds = append(cmds, m.input.Focus())
+				m.input.InsertString(clean)
+				m.syncInputHeight()
+			}
+		}
+
+	case MsgClipboardCopied:
+		if msg.Err != nil {
+			m.status = fmt.Sprintf("Erro ao copiar: %v", msg.Err)
+		} else {
+			m.status = fmt.Sprintf("📋 %s copiada: %q", msg.Label, msg.Preview)
+		}
+
 	case tea.KeyMsg:
+		if msg.Paste && m.state == StateChat {
+			clean := clipboard.NormalizeLineEndings(string(msg.Runes))
+			if m.focus == views.FocusSearch {
+				flat := strings.ReplaceAll(clean, "\n", " ")
+				m.searchInput.SetValue(m.searchInput.Value() + flat)
+				m.searchInput.CursorEnd()
+				m.updateSearchResults()
+				if prevCmd := m.previewSelectedSearchChat(); prevCmd != nil {
+					return m, prevCmd
+				}
+				return m, nil
+			}
+			m.focus = views.FocusInput
+			focusCmd := m.input.Focus()
+			m.input.InsertString(clean)
+			m.syncInputHeight()
+			return m, focusCmd
+		}
+
 		switch msg.String() {
 		case "ctrl+c":
 			return m, tea.Quit
+
+		case "ctrl+v":
+			if m.state == StateChat {
+				if m.focus == views.FocusSearch {
+					return m, m.pasteClipboardCmd(true)
+				}
+				m.focus = views.FocusInput
+				return m, tea.Batch(m.input.Focus(), m.pasteClipboardCmd(false))
+			}
 
 		case "ctrl+f":
 			if m.state == StateChat {
@@ -526,17 +626,40 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, cmd)
 
 		case views.FocusInput:
-			if msg.String() == "enter" {
-				val := strings.TrimSpace(m.input.Value())
-				if val != "" {
+			if msg.Type == tea.KeyEnter && !msg.Alt {
+				rawVal := m.input.Value()
+				if strings.TrimSpace(rawVal) != "" {
+					var val string
+					if strings.HasPrefix(strings.TrimSpace(rawVal), "/") {
+						val = strings.TrimSpace(rawVal)
+					} else {
+						val = strings.TrimRight(rawVal, " \t\r\n")
+					}
 					sendCmd := m.handleInputSubmit(val)
 					m.input.Reset()
+					m.syncInputHeight()
 					if sendCmd != nil {
 						cmds = append(cmds, sendCmd)
 					}
+				} else {
+					m.input.Reset()
+					m.syncInputHeight()
 				}
 			} else {
 				m.input, cmd = m.input.Update(msg)
+				m.syncInputHeight()
+				cmds = append(cmds, cmd)
+			}
+		}
+
+	default:
+		if m.state == StateChat {
+			switch m.focus {
+			case views.FocusInput:
+				m.input, cmd = m.input.Update(msg)
+				cmds = append(cmds, cmd)
+			case views.FocusSearch:
+				m.searchInput, cmd = m.searchInput.Update(msg)
 				cmds = append(cmds, cmd)
 			}
 		}
@@ -559,7 +682,8 @@ func (m *Model) View() string {
 		m.selectedChatIdx,
 		m.activeChat,
 		m.vp,
-		m.input,
+		m.input.View(),
+		m.input.Height(),
 		m.focus,
 		m.status,
 		m.userName,
@@ -604,12 +728,36 @@ func (m *Model) cycleFocus(delta int) {
 	}
 }
 
+func (m *Model) syncInputHeight() {
+	layout := views.ComputeLayout(m.width, m.height)
+	lines := m.input.LineCount()
+	if lines < 1 {
+		lines = 1
+	}
+	if lines > 4 {
+		lines = 4
+	}
+	maxExtra := layout.VpHeight - 2
+	if maxExtra < 0 {
+		maxExtra = 0
+	}
+	if lines-1 > maxExtra {
+		lines = 1 + maxExtra
+	}
+	m.input.SetHeight(lines)
+	m.vp.Height = layout.VpHeight - (lines - 1)
+}
+
 func (m *Model) updateDimensions() {
 	layout := views.ComputeLayout(m.width, m.height)
 
 	m.vp.Width = layout.VpWidth
-	m.vp.Height = layout.VpHeight
-	m.input.Width = layout.VpWidth - 4
+	inputW := layout.VpWidth - 2
+	if inputW < 10 {
+		inputW = 10
+	}
+	m.input.SetWidth(inputW)
+	m.syncInputHeight()
 
 	searchW := layout.LeftWidth - 10
 	if searchW < 8 {
@@ -1173,8 +1321,15 @@ func (m *Model) handleInputSubmit(inputVal string) tea.Cmd {
 		return m.loadMessagesCmd(m.activeChat.JID, newLimit)
 	}
 
+	if inputVal == "/copy" || inputVal == "/cp" || inputVal == "/copiar" ||
+		strings.HasPrefix(inputVal, "/copy ") ||
+		strings.HasPrefix(inputVal, "/cp ") ||
+		strings.HasPrefix(inputVal, "/copiar ") {
+		return m.handleCopyCommand(inputVal)
+	}
+
 	if inputVal == "/help" || inputVal == "/ajuda" || inputVal == "/?" {
-		m.status = "Comandos: Ctrl+F buscar | /to <núm> <msg> | /find <termo> | /archive | /unarchive | /name <novo nome> | /more | /new <núm> | /clear"
+		m.status = "Comandos: Ctrl+F buscar | /copy [N|r] | /to <núm> <msg> | /find <termo> | /archive | /unarchive | /name <novo nome> | /more | /new <núm> | /clear"
 		return nil
 	}
 
@@ -1203,6 +1358,100 @@ func (m *Model) handleInputSubmit(inputVal string) tea.Cmd {
 	}
 
 	return m.sendMessageCmd(targetJID, inputVal)
+}
+
+func (m *Model) handleCopyCommand(inputVal string) tea.Cmd {
+	if m.activeChat == nil {
+		m.status = "Nenhuma conversa selecionada para copiar"
+		return nil
+	}
+	msgs := m.messages[m.activeChat.JID]
+	if len(msgs) == 0 {
+		m.status = "Nenhuma mensagem carregada nesta conversa"
+		return nil
+	}
+
+	fields := strings.Fields(inputVal)
+	arg := ""
+	if len(fields) > 1 {
+		arg = strings.ToLower(fields[1])
+	}
+
+	var target *db.Message
+	var label string
+
+	switch arg {
+	case "":
+		target = msgs[len(msgs)-1]
+		label = "Mensagem #1"
+	case "r", "recv", "recebida":
+		for i := len(msgs) - 1; i >= 0; i-- {
+			if !msgs[i].IsFromMe {
+				target = msgs[i]
+				break
+			}
+		}
+		if target == nil {
+			m.status = "Nenhuma mensagem recebida nesta conversa"
+			return nil
+		}
+		label = "Última recebida"
+	default:
+		n, err := strconv.Atoi(arg)
+		if err != nil || n < 1 {
+			m.status = fmt.Sprintf("Uso: /copy [N|r] (N deve ser >= 1, recebido: %q)", fields[1])
+			return nil
+		}
+		if n > len(msgs) {
+			m.status = fmt.Sprintf("Índice inválido: #%d (apenas %d mensagens carregadas)", n, len(msgs))
+			return nil
+		}
+		target = msgs[len(msgs)-n]
+		label = fmt.Sprintf("Mensagem #%d", n)
+	}
+
+	return m.copyClipboardCmd(target.Text, label)
+}
+
+func (m *Model) pasteClipboardCmd(forSearch bool) tea.Cmd {
+	provider := m.clipboard
+	return func() tea.Msg {
+		if provider == nil {
+			return MsgClipboardPasted{ForSearch: forSearch, Err: fmt.Errorf("área de transferência indisponível")}
+		}
+		text, err := provider.ReadAll()
+		return MsgClipboardPasted{
+			Text:      text,
+			ForSearch: forSearch,
+			Err:       err,
+		}
+	}
+}
+
+func (m *Model) copyClipboardCmd(text, label string) tea.Cmd {
+	provider := m.clipboard
+	preview := clipboardPreview(text, 40)
+	return func() tea.Msg {
+		if provider == nil {
+			return MsgClipboardCopied{Label: label, Preview: preview, Err: fmt.Errorf("área de transferência indisponível")}
+		}
+		err := provider.WriteAll(text)
+		return MsgClipboardCopied{
+			Preview: preview,
+			Label:   label,
+			Err:     err,
+		}
+	}
+}
+
+func clipboardPreview(text string, maxRunes int) string {
+	single := strings.ReplaceAll(clipboard.NormalizeLineEndings(text), "\n", " ")
+	single = strings.Join(strings.Fields(single), " ")
+	runes := []rune(single)
+	if len(runes) > maxRunes {
+		return string(runes[:maxRunes]) + "..."
+	}
+	return single
 }
 
 func (m *Model) sendMessageCmd(targetJID types.JID, text string) tea.Cmd {

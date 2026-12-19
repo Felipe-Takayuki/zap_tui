@@ -56,7 +56,7 @@ func main() {
 	model := ui.NewModel(client, store)
 
 	// 6. Configura o programa Bubble Tea com modo de tela cheia (AltScreen)
-	p = tea.NewProgram(model, tea.WithAltScreen(), tea.WithMouseCellMotion())
+	p = tea.NewProgram(model, tea.WithAltScreen())
 
 	// 7. Inicia a conexão do WhatsApp em background
 	go func() {

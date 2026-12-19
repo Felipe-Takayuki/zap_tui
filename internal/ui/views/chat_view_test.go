@@ -37,7 +37,8 @@ func TestChatView_RealGroupsHeight(t *testing.T) {
 			0,
 			chats[0],
 			vp,
-			ti,
+			ti.View(),
+			1,
 			FocusList,
 			"Conectado",
 			"Takayuki",
@@ -64,7 +65,8 @@ func TestChatView_RealGroupsHeight(t *testing.T) {
 		0,
 		chats[0],
 		vp,
-		ti,
+		ti.View(),
+		1,
 		FocusSearch,
 		"Conectado",
 		"Takayuki",
@@ -82,5 +84,33 @@ func TestChatView_RealGroupsHeight(t *testing.T) {
 	}
 	if actualW != w-1 {
 		t.Errorf("Search: esperado largura %d, obteve %d", w-1, actualW)
+	}
+
+	vpMulti := viewport.New(layout.VpWidth, layout.VpHeight-2)
+	multiView := RenderChatView(
+		w, h,
+		chats,
+		0,
+		chats[0],
+		vpMulti,
+		"💬 Linha 1\n   Linha 2\n   Linha 3",
+		3,
+		FocusInput,
+		"Conectado",
+		"Takayuki",
+		"551499999999",
+		0,
+		100, 50, 150, 20,
+		false, "", "",
+	)
+	actualH = lipgloss.Height(multiView)
+	actualW = lipgloss.Width(multiView)
+	lines = strings.Split(multiView, "\n")
+	t.Logf("Multiline: fullView height = %d, lines = %d, width = %d", actualH, len(lines), actualW)
+	if actualH != h-1 || len(lines) != h-1 {
+		t.Errorf("Multiline: esperado %d linhas, obteve height=%d, lines=%d", h-1, actualH, len(lines))
+	}
+	if actualW != w-1 {
+		t.Errorf("Multiline: esperado largura %d, obteve %d", w-1, actualW)
 	}
 }

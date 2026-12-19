@@ -5,7 +5,6 @@ import (
 	"zap_tui/internal/ui/components"
 	"zap_tui/internal/ui/styles"
 
-	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/bubbles/viewport"
 	"github.com/charmbracelet/lipgloss"
 )
@@ -27,7 +26,8 @@ func RenderChatView(
 	selectedChatIdx int,
 	activeChat *db.Chat,
 	vp viewport.Model,
-	input textinput.Model,
+	inputView string,
+	inputHeight int,
 	focus FocusArea,
 	status string,
 	userName string,
@@ -75,11 +75,14 @@ func RenderChatView(
 	vpView := vp.View()
 
 	// Container do input de texto
+	if inputHeight < 1 {
+		inputHeight = 1
+	}
 	inputStyle := styles.InputContainerStyle
 	if focus == FocusInput {
 		inputStyle = styles.InputContainerFocusStyle
 	}
-	inputBox := inputStyle.Width(layout.RightWidth - 4).Height(1).MaxHeight(3).Render(input.View())
+	inputBox := inputStyle.Width(layout.RightWidth - 4).Height(inputHeight).MaxHeight(inputHeight + 2).Render(inputView)
 
 	// Painel direito montado
 	rightBodyContent := lipgloss.JoinVertical(lipgloss.Left, rightHeader, vpView, inputBox)
