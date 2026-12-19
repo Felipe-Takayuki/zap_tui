@@ -44,6 +44,7 @@ func TestChatView_RealGroupsHeight(t *testing.T) {
 			"551499999999",
 			tab,
 			100, 50, 150, 20,
+			false, "", "",
 		)
 		actualH := lipgloss.Height(fullView)
 		actualW := lipgloss.Width(fullView)
@@ -55,5 +56,31 @@ func TestChatView_RealGroupsHeight(t *testing.T) {
 		if actualW != w-1 {
 			t.Errorf("Tab %d: esperado largura %d, obteve %d", tab, w-1, actualW)
 		}
+	}
+
+	searchView := RenderChatView(
+		w, h,
+		chats,
+		0,
+		chats[0],
+		vp,
+		ti,
+		FocusSearch,
+		"Conectado",
+		"Takayuki",
+		"551499999999",
+		0,
+		100, 50, 150, 20,
+		true, "🔍 joao", "joao",
+	)
+	actualH := lipgloss.Height(searchView)
+	actualW := lipgloss.Width(searchView)
+	lines := strings.Split(searchView, "\n")
+	t.Logf("Search: fullView height = %d, lines = %d, width = %d", actualH, len(lines), actualW)
+	if actualH != h-1 || len(lines) != h-1 {
+		t.Errorf("Search: esperado %d linhas, obteve height=%d, lines=%d", h-1, actualH, len(lines))
+	}
+	if actualW != w-1 {
+		t.Errorf("Search: esperado largura %d, obteve %d", w-1, actualW)
 	}
 }

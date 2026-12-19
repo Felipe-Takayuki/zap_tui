@@ -115,6 +115,8 @@ go build -o zap_tui ./cmd/zap_tui
 
 - **🗂️ Abas na Barra Lateral**:
   - Filtre rapidamente entre **Contatos** (1 a 1), **Grupos**, **Todos** e **Arquivados** com contadores numéricos atualizados dinamicamente.
+- **🔍 Busca Interativa de Contatos por Nome**:
+  - Filtragem em tempo real na barra lateral com `/` ou `Ctrl + F`, ignorando maiúsculas e acentos, pesquisando tanto conversas existentes quanto toda a agenda sincronizada do WhatsApp e grupos.
 - **💬 Visual Idêntico ao WhatsApp Web**:
   - Balões de conversa compactos e dimensionados dinamicamente ao redor do texto.
   - Mensagens enviadas em verde escuro (`#005C4B`) à direita e mensagens recebidas em ardósia escuro (`#202C33`) à esquerda.
@@ -141,13 +143,14 @@ go build -o zap_tui ./cmd/zap_tui
 | `1`, `2`, `3`, `4` | Pula diretamente para a aba **1: Contatos**, **2: Grupos**, **3: Todos** ou **4: Arquivados** |
 | `↑` / `↓` ou `k` / `j` | Navega entre as conversas (na lista) ou rola o histórico (nas mensagens) |
 | `Enter` | Na lista: abre a conversa selecionada. No campo de texto: envia a mensagem ou comando |
-| `Esc` | Retorna o foco diretamente para a lista de conversas |
+| `/` (na lista ou histórico) / `Ctrl + F` (global) | Abre a barra de busca interativa de contatos por nome na barra lateral |
+| `Esc` | Limpa/fecha a busca ou retorna o foco diretamente para a lista de conversas |
 | `Ctrl + C` | Encerramento seguro da aplicação (fecha conexão e sincroniza o SQLite) |
 
 ### Comandos de Texto (Slash Commands)
 | Comando | Descrição | Exemplo |
 |---|---|---|
-| `/find <termo>` ou `/s <termo>` | Busca e seleciona instantaneamente um contato ou grupo pelo nome ou número (muda de aba se necessário) | `/find João` ou `/s Dev` |
+| `/find <termo>` ou `/s <termo>` | Busca em toda a agenda sincronizada e conversas (ignorando acentos); abre direto se houver correspondência única ou filtra na barra lateral quando há múltiplos resultados | `/find João` ou `/s Dev` |
 | `/archive` ou `/arquivar` | Arquiva a conversa ativa no terminal e sincroniza com o WhatsApp | `/archive` |
 | `/unarchive` ou `/desarquivar` | Desarquiva a conversa ativa no terminal e sincroniza com o WhatsApp | `/unarchive` |
 | `/to <número> <mensagem>` | Envia mensagem diretamente para qualquer número com DDI e DDD | `/to 5511999998888 Olá!` |

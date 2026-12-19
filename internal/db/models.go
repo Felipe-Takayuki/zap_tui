@@ -4,6 +4,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // Chat representa um resumo de conversa armazenado localmente
@@ -15,6 +17,70 @@ type Chat struct {
 	IsGroup         bool      `json:"is_group"`
 	IsArchived      bool      `json:"is_archived"`
 	UnreadCount     int       `json:"unread_count"`
+	IsDirectoryOnly bool      `json:"-"`
+}
+
+// Contact representa um contato conhecido da agenda do WhatsApp
+type Contact struct {
+	JID          string `json:"jid"`
+	Name         string `json:"name"`
+	FullName     string `json:"full_name"`
+	FirstName    string `json:"first_name"`
+	PushName     string `json:"push_name"`
+	BusinessName string `json:"business_name"`
+	IsSaved      bool   `json:"is_saved"`
+}
+
+// NormalizeSearchText remove acentos (diacríticos) e converte o texto para minúsculas para busca
+func NormalizeSearchText(s string) string {
+	decomposed := norm.NFD.String(s)
+	var b strings.Builder
+	b.Grow(len(decomposed))
+	for _, r := range decomposed {
+		if unicode.Is(unicode.Mn, r) {
+			continue
+		}
+		b.WriteRune(unicode.ToLower(r))
+	}
+	return b.String()
+}
+
+// FormatPhoneDisplay formata o JID de um contato para exibição amigável de telefone
+func FormatPhoneDisplay(jid string) string {
+	trimmed := strings.TrimSpace(jid)
+	isPhoneJID := strings.HasSuffix(trimmed, "@s.whatsapp.net")
+
+	user := trimmed
+	if idx := strings.Index(user, "@"); idx != -1 {
+		user = user[:idx]
+	}
+	if idx := strings.Index(user, ":"); idx != -1 {
+		user = user[:idx]
+	}
+
+	if isPhoneJID && len(user) >= 8 && isAllDigits(user) {
+		if strings.HasPrefix(user, "55") && len(user) == 13 {
+			return "+" + user[:2] + " " + user[2:4] + " " + user[4:9] + "-" + user[9:]
+		}
+		if strings.HasPrefix(user, "55") && len(user) == 12 {
+			return "+" + user[:2] + " " + user[2:4] + " " + user[4:8] + "-" + user[8:]
+		}
+		return "+" + user
+	}
+
+	return "Contato da agenda"
+}
+
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if !unicode.IsDigit(r) {
+			return false
+		}
+	}
+	return true
 }
 
 // IsBroadcastOrStatus verifica se o JID pertence a canais de Status do WhatsApp, listas de transmissão ou newsletters

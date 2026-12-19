@@ -11,23 +11,31 @@ func RenderFooter(width int) string {
 	}
 
 	var shortcuts string
-	if width >= 110 {
+	if width >= 115 {
 		shortcuts = renderKey("[Tab]", "Foco") + "  •  " +
+			renderKey("[/|^F]", "Buscar") + "  •  " +
 			renderKey("[1-4/←/→]", "Abas") + "  •  " +
 			renderKey("[↑/↓]", "Navegar") + "  •  " +
 			renderKey("[Enter]", "Abrir/Enviar") + "  •  " +
 			renderKey("[Esc]", "Lista") + "  •  " +
 			renderKey("[Ctrl+C]", "Sair")
-	} else if width >= 75 {
-		shortcuts = renderKey("[Tab]", "Foco") + "  •  " +
-			renderKey("[1-4]", "Abas") + "  •  " +
-			renderKey("[↑↓]", "Nav") + "  •  " +
-			renderKey("[↵]", "Abrir") + "  •  " +
-			renderKey("[Esc]", "Lista") + "  •  " +
+	} else if width >= 85 {
+		shortcuts = renderKey("[Tab]", "Foco") + " • " +
+			renderKey("[/|^F]", "Buscar") + " • " +
+			renderKey("[1-4]", "Abas") + " • " +
+			renderKey("[↑↓]", "Nav") + " • " +
+			renderKey("[↵]", "Abrir") + " • " +
+			renderKey("[Esc]", "Lista") + " • " +
+			renderKey("[^C]", "Sair")
+	} else if width >= 65 {
+		shortcuts = renderKey("[Tab]", "Foco") + " • " +
+			renderKey("[/]", "Busca") + " • " +
+			renderKey("[1-4]", "Abas") + " • " +
+			renderKey("[↵]", "Abrir") + " • " +
 			renderKey("[^C]", "Sair")
 	} else {
 		shortcuts = renderKey("[Tab]", "Foco") + " • " +
-			renderKey("[1-4]", "Abas") + " • " +
+			renderKey("[/]", "Busca") + " • " +
 			renderKey("[↵]", "Abrir") + " • " +
 			renderKey("[^C]", "Sair")
 	}

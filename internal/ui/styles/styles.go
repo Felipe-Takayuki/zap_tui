@@ -121,6 +121,20 @@ var (
 	TabDividerStyle = lipgloss.NewStyle().
 			Foreground(ColorBorder)
 
+	// Estilos da Barra de Busca (Barra Lateral)
+	SearchBarActiveStyle = lipgloss.NewStyle().
+				Foreground(ColorTextPrimary).
+				Background(ColorHighlight).
+				Padding(0, 1)
+
+	SearchBarInactiveStyle = lipgloss.NewStyle().
+				Foreground(ColorTextMuted).
+				Padding(0, 1)
+
+	SearchCountStyle = lipgloss.NewStyle().
+				Foreground(ColorWhatsAppGreen).
+				Bold(true)
+
 	// Balões de Mensagens e Separação por Contato
 	ContactHeaderStyle = lipgloss.NewStyle().
 				Bold(true).

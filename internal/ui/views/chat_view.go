@@ -17,6 +17,7 @@ const (
 	FocusList FocusArea = iota
 	FocusMessages
 	FocusInput
+	FocusSearch
 )
 
 // RenderChatView renderiza a tela principal com layout dividido (chats à esquerda, histórico e input à direita)
@@ -33,6 +34,9 @@ func RenderChatView(
 	userJID string,
 	activeTab int,
 	contactCount, groupCount, allCount, archivedCount int,
+	searchActive bool,
+	searchInputView string,
+	searchQuery string,
 ) string {
 	if width < 40 || height < 10 {
 		return "Terminal muito pequeno para exibir a interface do WhatsApp. Por favor, redimensione a janela."
@@ -45,7 +49,7 @@ func RenderChatView(
 	footer := components.RenderFooter(fullWidth)
 
 	// 1. Barra lateral de chats (com abas de Contatos, Grupos, Todos e Arquivados)
-	leftView := components.RenderChatList(chats, selectedChatIdx, layout.LeftWidth, layout.BodyHeight, focus == FocusList, activeTab, contactCount, groupCount, allCount, archivedCount)
+	leftView := components.RenderChatList(chats, selectedChatIdx, layout.LeftWidth, layout.BodyHeight, focus == FocusList || focus == FocusSearch, activeTab, contactCount, groupCount, allCount, archivedCount, searchActive, searchInputView, searchQuery)
 
 	// 2. Coluna direita (Chat Ativo)
 	activeName := "Nenhuma conversa selecionada"

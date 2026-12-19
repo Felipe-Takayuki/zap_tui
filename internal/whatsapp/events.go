@@ -38,6 +38,11 @@ type MsgChatsLoaded struct {
 	Chats []*db.Chat
 }
 
+// MsgContactsLoaded é despachado quando a lista de contatos sincronizados da agenda é carregada ou atualizada
+type MsgContactsLoaded struct {
+	Contacts []*db.Contact
+}
+
 // MsgError é despachado em caso de erro na camada do WhatsApp
 type MsgError struct {
 	Err error

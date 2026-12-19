@@ -471,3 +471,206 @@ func TestStore_LIDConsolidation(t *testing.T) {
 		t.Errorf("conteúdo incorreto da mensagem migrada: %+v", msgs[0])
 	}
 }
+
+func TestNormalizeSearchText(t *testing.T) {
+	tests := []struct {
+		input    string
+		expected string
+	}{
+		{"Mãe Érica", "mae erica"},
+		{"João Conceição", "joao conceicao"},
+		{"CAFÉ com Açúcar", "cafe com acucar"},
+		{"SemAcento123", "semacento123"},
+		{"", ""},
+	}
+	for _, tt := range tests {
+		if got := NormalizeSearchText(tt.input); got != tt.expected {
+			t.Errorf("NormalizeSearchText(%q) = %q; esperado %q", tt.input, got, tt.expected)
+		}
+	}
+}
+
+func TestFormatPhoneDisplay(t *testing.T) {
+	tests := []struct {
+		jid      string
+		expected string
+	}{
+		{"5511999998888@s.whatsapp.net", "+55 11 99999-8888"},
+		{"551199998888@s.whatsapp.net", "+55 11 9999-8888"},
+		{"5511999998888:12@s.whatsapp.net", "+55 11 99999-8888"},
+		{"14155550199@s.whatsapp.net", "+14155550199"},
+		{"12345@s.whatsapp.net", "Contato da agenda"},
+		{"186664060227632@lid", "Contato da agenda"},
+		{"1203630283921@g.us", "Contato da agenda"},
+		{"", "Contato da agenda"},
+	}
+	for _, tt := range tests {
+		if got := FormatPhoneDisplay(tt.jid); got != tt.expected {
+			t.Errorf("FormatPhoneDisplay(%q) = %q; esperado %q", tt.jid, got, tt.expected)
+		}
+	}
+}
+
+func TestStore_GetContacts(t *testing.T) {
+	tempDB := "test_contacts.sqlite"
+	defer os.Remove(tempDB)
+	defer os.Remove(tempDB + "-wal")
+	defer os.Remove(tempDB + "-shm")
+
+	store, err := NewStore(tempDB)
+	if err != nil {
+		t.Fatalf("falha ao criar banco de teste: %v", err)
+	}
+	defer store.Close()
+
+	// Sem tabela whatsmeow_contacts deve retornar nil, nil
+	contacts, err := store.GetContacts()
+	if err != nil || contacts != nil {
+		t.Fatalf("esperado nil, nil sem whatsmeow_contacts; obtido %v, %v", contacts, err)
+	}
+
+	_, err = store.db.Exec(`
+		CREATE TABLE whatsmeow_lid_map (
+			lid TEXT PRIMARY KEY,
+			pn TEXT UNIQUE NOT NULL
+		);
+		INSERT INTO whatsmeow_lid_map (lid, pn) VALUES ('999000111222', '5511999991111');
+
+		CREATE TABLE whatsmeow_contacts (
+			their_jid TEXT PRIMARY KEY,
+			full_name TEXT,
+			first_name TEXT,
+			business_name TEXT,
+			push_name TEXT
+		);
+		INSERT INTO whatsmeow_contacts (their_jid, full_name, first_name, business_name, push_name) VALUES
+			('5511999991111@s.whatsapp.net', 'Ana Silva', 'Ana', '', 'Aninha'),
+			('999000111222@lid', '', '', 'Ana Store', 'Aninha LID'),
+			('5511999992222@s.whatsapp.net', '', '', '', 'Carlos Push'),
+			('5511999993333@s.whatsapp.net', '', '', 'Padaria Central', ''),
+			('5511999994444@s.whatsapp.net', '', '', '', '5511999994444'),
+			('status@broadcast', 'Status User', '', '', ''),
+			('120363243236802715@newsletter', 'News Canal', '', '', '');
+	`)
+	if err != nil {
+		t.Fatalf("falha ao popular tabelas de teste: %v", err)
+	}
+
+	contacts, err = store.GetContacts()
+	if err != nil {
+		t.Fatalf("GetContacts falhou: %v", err)
+	}
+	if len(contacts) != 3 {
+		t.Fatalf("esperado 3 contatos válidos, obtido %d: %+v", len(contacts), contacts)
+	}
+
+	byJID := make(map[string]*Contact)
+	for _, c := range contacts {
+		byJID[c.JID] = c
+	}
+
+	ana, ok := byJID["5511999991111@s.whatsapp.net"]
+	if !ok {
+		t.Fatalf("contato Ana não encontrado pelo JID canônico")
+	}
+	if ana.Name != "Ana Silva" || !ana.IsSaved || ana.BusinessName != "Ana Store" {
+		t.Errorf("dados inesperados para Ana após merge: %+v", ana)
+	}
+
+	carlos, ok := byJID["5511999992222@s.whatsapp.net"]
+	if !ok {
+		t.Fatalf("contato Carlos não encontrado")
+	}
+	if carlos.Name != "Carlos Push" || carlos.IsSaved {
+		t.Errorf("dados inesperados para Carlos: %+v", carlos)
+	}
+
+	padaria, ok := byJID["5511999993333@s.whatsapp.net"]
+	if !ok {
+		t.Fatalf("contato Padaria não encontrado")
+	}
+	if padaria.Name != "Padaria Central" || padaria.IsSaved {
+		t.Errorf("dados inesperados para Padaria: %+v", padaria)
+	}
+}
+
+func TestStore_UpdateChatLastMessage_PreservesKnownName(t *testing.T) {
+	tempDB := "test_preserve_name.sqlite"
+	defer os.Remove(tempDB)
+	defer os.Remove(tempDB + "-wal")
+	defer os.Remove(tempDB + "-shm")
+
+	store, err := NewStore(tempDB)
+	if err != nil {
+		t.Fatalf("falha ao criar banco de teste: %v", err)
+	}
+	defer store.Close()
+
+	t1 := time.Now().Add(-10 * time.Minute).Truncate(time.Second)
+	t2 := time.Now().Truncate(time.Second)
+
+	// Grupo com nome conhecido
+	groupJID := "1203630283921@g.us"
+	if err := store.UpsertChat(&Chat{
+		JID:             groupJID,
+		Name:            "Grupo Família",
+		LastMessage:     "Bom dia",
+		LastMessageTime: t1,
+		IsGroup:         true,
+	}); err != nil {
+		t.Fatalf("UpsertChat grupo falhou: %v", err)
+	}
+
+	// Atualiza com nome do remetente — não deve sobrescrever nome do grupo
+	if err := store.UpdateChatLastMessage(groupJID, "João", "Tudo bem?", t2, true, false); err != nil {
+		t.Fatalf("UpdateChatLastMessage grupo falhou: %v", err)
+	}
+	gotGroup, err := store.GetChat(groupJID)
+	if err != nil {
+		t.Fatalf("GetChat grupo falhou: %v", err)
+	}
+	if gotGroup.Name != "Grupo Família" {
+		t.Errorf("nome do grupo foi sobrescrito: obtido %q, esperado %q", gotGroup.Name, "Grupo Família")
+	}
+	if !gotGroup.IsGroup {
+		t.Errorf("esperado IsGroup = true")
+	}
+
+	// Contato com nome conhecido
+	contactJID := "5511999998888@s.whatsapp.net"
+	if err := store.UpsertChat(&Chat{
+		JID:             contactJID,
+		Name:            "Maria Salva",
+		LastMessage:     "Oi",
+		LastMessageTime: t1,
+		IsGroup:         false,
+	}); err != nil {
+		t.Fatalf("UpsertChat contato falhou: %v", err)
+	}
+
+	// Não deve sobrescrever com "Você" ou número bruto
+	_ = store.UpdateChatLastMessage(contactJID, "Você", "Resposta", t2, false, true)
+	gotContact, _ := store.GetChat(contactJID)
+	if gotContact.Name != "Maria Salva" {
+		t.Errorf("nome do contato foi sobrescrito por 'Você': obtido %q", gotContact.Name)
+	}
+
+	_ = store.UpdateChatLastMessage(contactJID, "5511999998888", "Nova msg", t2.Add(time.Second), true, false)
+	gotContact, _ = store.GetChat(contactJID)
+	if gotContact.Name != "Maria Salva" {
+		t.Errorf("nome do contato foi sobrescrito por número bruto: obtido %q", gotContact.Name)
+	}
+
+	// Inserção de novo grupo inexistente deve marcar is_group = true
+	newGroupJID := "1203639999999@g.us"
+	if err := store.UpdateChatLastMessage(newGroupJID, "Novo Grupo", "Olá", t2, true, false); err != nil {
+		t.Fatalf("UpdateChatLastMessage novo grupo falhou: %v", err)
+	}
+	newGroup, err := store.GetChat(newGroupJID)
+	if err != nil {
+		t.Fatalf("GetChat novo grupo falhou: %v", err)
+	}
+	if !newGroup.IsGroup || newGroup.Name != "Novo Grupo" {
+		t.Errorf("novo grupo com campos inesperados: %+v", newGroup)
+	}
+}

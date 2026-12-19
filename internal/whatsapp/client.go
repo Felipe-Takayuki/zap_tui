@@ -136,6 +136,16 @@ func (c *Client) dispatch(msg any) {
 	}
 }
 
+func (c *Client) dispatchContacts() {
+	if c.store == nil {
+		return
+	}
+	contacts, err := c.store.GetContacts()
+	if err == nil && len(contacts) > 0 {
+		c.dispatch(MsgContactsLoaded{Contacts: contacts})
+	}
+}
+
 // handleEvent intercepta todos os eventos de rede do whatsmeow
 func (c *Client) handleEvent(rawEvt any) {
 	switch evt := rawEvt.(type) {
@@ -221,6 +231,24 @@ func (c *Client) syncInitialData() {
 		for _, patch := range appstate.AllPatchNames {
 			_ = c.cli.FetchAppState(ctxSync, patch, false, false)
 		}
+		if syncedContacts, err := c.cli.Store.Contacts.GetAllContacts(ctxSync); err == nil {
+			for jid, info := range syncedContacts {
+				name := info.FullName
+				if name == "" {
+					name = info.BusinessName
+				}
+				if name == "" {
+					name = info.PushName
+				}
+				if name == "" {
+					name = info.FirstName
+				}
+				if name != "" && db.HasKnownName(name, jid.String()) {
+					_ = c.store.UpdateChatName(jid.String(), name)
+				}
+			}
+		}
+		c.dispatchContacts()
 	}()
 
 	// 0. Mescla contatos e mensagens duplicados de @lid para números @s.whatsapp.net
@@ -275,6 +303,7 @@ func (c *Client) syncInitialData() {
 	if err == nil && len(chats) > 0 {
 		c.dispatch(MsgChatsLoaded{Chats: chats})
 	}
+	c.dispatchContacts()
 }
 
 // handleHistorySync processa blocos de sincronização de histórico do WhatsApp
@@ -415,6 +444,7 @@ func (c *Client) handleHistorySync(sync *waHistorySync.HistorySync) {
 	if err == nil {
 		c.dispatch(MsgChatsLoaded{Chats: chats})
 	}
+	c.dispatchContacts()
 }
 
 // handleIncomingMessage trata mensagens em tempo real recebidas de outros ou de seus próprios dispositivos
@@ -496,7 +526,11 @@ func (c *Client) SendMessage(to types.JID, text string) (*db.Message, error) {
 	}
 
 	_ = c.store.SaveMessage(msg)
-	_ = c.store.UpdateChatLastMessage(to.String(), to.User, text, resp.Timestamp, false, true)
+	resolvedName := ""
+	if to.Server != types.GroupServer {
+		resolvedName = c.ResolveContactName(to)
+	}
+	_ = c.store.UpdateChatLastMessage(to.String(), resolvedName, text, resp.Timestamp, false, true)
 
 	return msg, nil
 }

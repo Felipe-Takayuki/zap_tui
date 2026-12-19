@@ -408,6 +408,87 @@ func (s *Store) GetArchivedChats() ([]*Chat, error) {
 	return s.getChatsInternal("c.is_archived = 1")
 }
 
+// GetContacts retorna todos os contatos conhecidos da tabela whatsmeow_contacts deduplicados por JID canônico
+func (s *Store) GetContacts() ([]*Contact, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	var tableExists int
+	_ = s.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='whatsmeow_contacts'`).Scan(&tableExists)
+	if tableExists == 0 {
+		return nil, nil
+	}
+
+	rows, err := s.db.Query(`
+		SELECT their_jid, COALESCE(full_name, ''), COALESCE(first_name, ''), COALESCE(business_name, ''), COALESCE(push_name, '')
+		FROM whatsmeow_contacts
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	merged := make(map[string]*Contact)
+	var order []string
+	for rows.Next() {
+		var theirJID, fullName, firstName, businessName, pushName string
+		if err := rows.Scan(&theirJID, &fullName, &firstName, &businessName, &pushName); err != nil {
+			return nil, err
+		}
+		if IsBroadcastOrStatus(theirJID) {
+			continue
+		}
+		jid := s.canonicalizeJIDUnlocked(theirJID)
+		c, exists := merged[jid]
+		if !exists {
+			c = &Contact{JID: jid}
+			merged[jid] = c
+			order = append(order, jid)
+		}
+		fullName = strings.TrimSpace(fullName)
+		firstName = strings.TrimSpace(firstName)
+		businessName = strings.TrimSpace(businessName)
+		pushName = strings.TrimSpace(pushName)
+
+		if c.FullName == "" && fullName != "" {
+			c.FullName = fullName
+		}
+		if c.FirstName == "" && firstName != "" {
+			c.FirstName = firstName
+		}
+		if c.BusinessName == "" && businessName != "" {
+			c.BusinessName = businessName
+		}
+		if c.PushName == "" && pushName != "" {
+			c.PushName = pushName
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	var contacts []*Contact
+	for _, jid := range order {
+		c := merged[jid]
+		bestName := c.FullName
+		if bestName == "" {
+			bestName = c.BusinessName
+		}
+		if bestName == "" {
+			bestName = c.FirstName
+		}
+		if bestName == "" {
+			bestName = c.PushName
+		}
+		c.Name = bestName
+		c.IsSaved = (c.FullName != "" || c.FirstName != "")
+		if HasKnownName(bestName, c.JID) {
+			contacts = append(contacts, c)
+		}
+	}
+	return contacts, nil
+}
+
 // GetAllChats retorna todas as conversas conhecidas (ativas e arquivadas) ordenadas pela data da mensagem mais recente
 func (s *Store) GetAllChats() ([]*Chat, error) {
 	return s.getChatsInternal("1=1")
@@ -486,6 +567,17 @@ func (s *Store) UpdateChatLastMessage(chatJID, name, msg string, t time.Time, is
 	defer s.mu.Unlock()
 
 	chatJID = s.canonicalizeJIDUnlocked(chatJID)
+	isGroup := strings.HasSuffix(chatJID, "@g.us")
+	effectiveName := name
+
+	var existingName string
+	err := s.db.QueryRow(`SELECT COALESCE(name, '') FROM local_chats WHERE jid = ?`, chatJID).Scan(&existingName)
+	if err == nil {
+		if existingName != "" && HasKnownName(existingName, chatJID) && (name == "" || !HasKnownName(name, chatJID) || isGroup || name == "Você") {
+			effectiveName = ""
+		}
+	}
+
 	unreadIncrement := 0
 	if isIncoming && !isCurrentChat {
 		unreadIncrement = 1
@@ -493,14 +585,14 @@ func (s *Store) UpdateChatLastMessage(chatJID, name, msg string, t time.Time, is
 
 	query := `
 	INSERT INTO local_chats (jid, name, last_message, last_message_time, is_group, unread_count)
-	VALUES (?, ?, ?, ?, 0, ?)
+	VALUES (?, ?, ?, ?, ?, ?)
 	ON CONFLICT(jid) DO UPDATE SET
 		name = CASE WHEN excluded.name != '' THEN excluded.name ELSE local_chats.name END,
 		last_message = excluded.last_message,
 		last_message_time = excluded.last_message_time,
 		unread_count = CASE WHEN ? THEN local_chats.unread_count + 1 ELSE local_chats.unread_count END
 	`
-	_, err := s.db.Exec(query, chatJID, name, msg, t, unreadIncrement, unreadIncrement > 0)
+	_, err = s.db.Exec(query, chatJID, effectiveName, msg, t, isGroup, unreadIncrement, unreadIncrement > 0)
 	return err
 }
 

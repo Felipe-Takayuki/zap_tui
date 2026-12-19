@@ -50,11 +50,17 @@ type Model struct {
 	userJID  string
 
 	chats           []*db.Chat
+	contacts        []*db.Contact
 	activeTab       int // 0: Contatos (1 a 1), 1: Grupos, 2: Todos, 3: Arquivados
 	selectedChatIdx int
 	activeChat      *db.Chat
 	messages        map[string][]*db.Message
 	renderedCache   map[string]string
+
+	searchInput   textinput.Model
+	searchActive  bool
+	searchResults []*db.Chat
+	preSearchChat *db.Chat
 
 	vp    viewport.Model
 	input textinput.Model
@@ -69,9 +75,14 @@ type Model struct {
 // NewModel inicializa o modelo da interface
 func NewModel(client *whatsapp.Client, store *db.Store) *Model {
 	ti := textinput.New()
-	ti.Placeholder = "Digite uma mensagem ou /help, /to, /find..."
+	ti.Placeholder = "Digite uma mensagem, Ctrl+F para buscar contato, ou /help..."
 	ti.CharLimit = 2048
 	ti.Prompt = "💬 "
+
+	si := textinput.New()
+	si.Placeholder = "Pesquisar contato..."
+	si.CharLimit = 128
+	si.Prompt = "🔍 "
 
 	vp := viewport.New(60, 20)
 
@@ -88,6 +99,7 @@ func NewModel(client *whatsapp.Client, store *db.Store) *Model {
 		status:        status,
 		messages:      make(map[string][]*db.Message),
 		renderedCache: make(map[string]string),
+		searchInput:   si,
 		vp:            vp,
 		input:         ti,
 		client:        client,
@@ -102,6 +114,10 @@ func NewModel(client *whatsapp.Client, store *db.Store) *Model {
 
 // Init inicializa os comandos iniciais do Bubble Tea
 func (m *Model) Init() tea.Cmd {
+	if contacts, err := m.store.GetContacts(); err == nil {
+		m.contacts = contacts
+	}
+
 	chats, err := m.store.GetAllChats()
 	if err == nil && len(chats) > 0 {
 		m.chats = chats
@@ -165,6 +181,21 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		sort.SliceStable(m.chats, func(i, j int) bool {
 			return m.chats[i].LastMessageTime.After(m.chats[j].LastMessageTime)
 		})
+		if m.activeChat != nil && !m.activeChat.IsDirectoryOnly {
+			found := false
+			for _, c := range m.chats {
+				if c.JID == m.activeChat.JID {
+					found = true
+					break
+				}
+			}
+			if !found {
+				m.chats = append([]*db.Chat{m.activeChat}, m.chats...)
+			}
+		}
+		if m.isSearchFiltering() {
+			m.updateSearchResults()
+		}
 		if m.activeChat == nil && len(m.chats) > 0 {
 			curChats := m.currentChats()
 			if len(curChats) == 0 {
@@ -178,6 +209,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 			cmds = append(cmds, m.selectChat(0, false))
+		}
+
+	case whatsapp.MsgContactsLoaded:
+		m.contacts = msg.Contacts
+		if m.isSearchFiltering() {
+			m.updateSearchResults()
 		}
 
 	case MsgLoadedMessages:
@@ -244,23 +281,43 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if db.IsBroadcastOrStatus(msg.JID) {
 			break
 		}
+		canonJID := m.store.CanonicalizeJID(msg.JID)
 		found := false
 		for _, c := range m.chats {
-			if c.JID == msg.JID {
+			if c.JID == msg.JID || c.JID == canonJID {
 				c.Name = msg.Name
 				found = true
 				break
 			}
 		}
-		if m.activeChat != nil && m.activeChat.JID == msg.JID {
+		if m.activeChat != nil && (m.activeChat.JID == msg.JID || m.activeChat.JID == canonJID) {
 			m.activeChat.Name = msg.Name
 		}
 		// Se não estava na lista (número desconhecido que agora ganhou um nome conhecido)
-		if !found && db.HasKnownName(msg.Name, msg.JID) {
-			if chat, err := m.store.GetChat(msg.JID); err == nil && chat != nil && !chat.IsArchived {
+		if !found && db.HasKnownName(msg.Name, canonJID) {
+			if chat, err := m.store.GetChat(canonJID); err == nil && chat != nil && !chat.IsArchived {
 				chat.Name = msg.Name
 				m.chats = append([]*db.Chat{chat}, m.chats...)
 			}
+		}
+		if db.HasKnownName(msg.Name, canonJID) {
+			contactFound := false
+			for _, ct := range m.contacts {
+				if ct != nil && ct.JID == canonJID {
+					ct.Name = msg.Name
+					contactFound = true
+					break
+				}
+			}
+			if !contactFound {
+				m.contacts = append(m.contacts, &db.Contact{
+					JID:  canonJID,
+					Name: msg.Name,
+				})
+			}
+		}
+		if m.isSearchFiltering() {
+			m.updateSearchResults()
 		}
 
 	case MsgSendResult:
@@ -275,23 +332,76 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "ctrl+c":
 			return m, tea.Quit
 
+		case "ctrl+f":
+			if m.state == StateChat {
+				return m, m.enterSearchMode("")
+			}
+
 		case "tab":
+			if m.focus == views.FocusSearch {
+				m.searchInput.Blur()
+				m.focus = views.FocusList
+				return m, nil
+			}
 			m.cycleFocus(1)
 			return m, nil
 
 		case "shift+tab":
+			if m.focus == views.FocusSearch {
+				m.searchInput.Blur()
+				m.focus = views.FocusList
+				return m, nil
+			}
 			m.cycleFocus(-1)
 			return m, nil
 
 		case "esc":
+			if m.searchActive || m.isSearchFiltering() {
+				return m, m.exitSearchMode(true)
+			}
 			m.focus = views.FocusList
 			m.input.Blur()
 			return m, nil
 		}
 
 		switch m.focus {
+		case views.FocusSearch:
+			switch msg.String() {
+			case "up", "ctrl+p":
+				if m.selectedChatIdx > 0 {
+					m.selectedChatIdx--
+					if prevCmd := m.previewSelectedSearchChat(); prevCmd != nil {
+						cmds = append(cmds, prevCmd)
+					}
+				}
+			case "down", "ctrl+n":
+				if m.selectedChatIdx < len(m.visibleChats())-1 {
+					m.selectedChatIdx++
+					if prevCmd := m.previewSelectedSearchChat(); prevCmd != nil {
+						cmds = append(cmds, prevCmd)
+					}
+				}
+			case "enter":
+				list := m.visibleChats()
+				if len(list) > 0 && m.selectedChatIdx >= 0 && m.selectedChatIdx < len(list) {
+					return m, m.openOrMaterializeChat(list[m.selectedChatIdx])
+				}
+			default:
+				prevVal := m.searchInput.Value()
+				m.searchInput, cmd = m.searchInput.Update(msg)
+				cmds = append(cmds, cmd)
+				if m.searchInput.Value() != prevVal {
+					m.updateSearchResults()
+					if prevCmd := m.previewSelectedSearchChat(); prevCmd != nil {
+						cmds = append(cmds, prevCmd)
+					}
+				}
+			}
+
 		case views.FocusList:
 			switch msg.String() {
+			case "/":
+				return m, m.enterSearchMode("")
 			case "left", "h":
 				m.activeTab = (m.activeTab + 3) % 4
 				m.selectedChatIdx = 0
@@ -369,23 +479,36 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case "up", "k":
 				if m.selectedChatIdx > 0 {
 					m.selectedChatIdx--
-					loadCmd := m.selectChat(m.selectedChatIdx, false)
+					var loadCmd tea.Cmd
+					if m.isSearchFiltering() {
+						loadCmd = m.previewSelectedSearchChat()
+					} else {
+						loadCmd = m.selectChat(m.selectedChatIdx, false)
+					}
 					if loadCmd != nil {
 						cmds = append(cmds, loadCmd)
 					}
 				}
 			case "down", "j":
-				curChats := m.currentChats()
-				if m.selectedChatIdx < len(curChats)-1 {
+				visChats := m.visibleChats()
+				if m.selectedChatIdx < len(visChats)-1 {
 					m.selectedChatIdx++
-					loadCmd := m.selectChat(m.selectedChatIdx, false)
+					var loadCmd tea.Cmd
+					if m.isSearchFiltering() {
+						loadCmd = m.previewSelectedSearchChat()
+					} else {
+						loadCmd = m.selectChat(m.selectedChatIdx, false)
+					}
 					if loadCmd != nil {
 						cmds = append(cmds, loadCmd)
 					}
 				}
 			case "enter":
-				curChats := m.currentChats()
-				if len(curChats) > 0 {
+				visChats := m.visibleChats()
+				if len(visChats) > 0 && m.selectedChatIdx >= 0 && m.selectedChatIdx < len(visChats) {
+					if m.isSearchFiltering() {
+						return m, m.openOrMaterializeChat(visChats[m.selectedChatIdx])
+					}
 					loadCmd := m.selectChat(m.selectedChatIdx, true)
 					if loadCmd != nil {
 						cmds = append(cmds, loadCmd)
@@ -396,6 +519,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 
 		case views.FocusMessages:
+			if msg.String() == "/" {
+				return m, m.enterSearchMode("")
+			}
 			m.vp, cmd = m.vp.Update(msg)
 			cmds = append(cmds, cmd)
 
@@ -429,7 +555,7 @@ func (m *Model) View() string {
 	view := views.RenderChatView(
 		m.width,
 		m.height,
-		m.currentChats(),
+		m.visibleChats(),
 		m.selectedChatIdx,
 		m.activeChat,
 		m.vp,
@@ -443,6 +569,9 @@ func (m *Model) View() string {
 		groupCount,
 		allCount,
 		archivedCount,
+		m.searchActive,
+		m.searchInput.View(),
+		strings.TrimSpace(m.searchInput.Value()),
 	)
 	return strings.TrimRight(view, "\n")
 }
@@ -482,7 +611,185 @@ func (m *Model) updateDimensions() {
 	m.vp.Height = layout.VpHeight
 	m.input.Width = layout.VpWidth - 4
 
+	searchW := layout.LeftWidth - 10
+	if searchW < 8 {
+		searchW = 8
+	}
+	m.searchInput.Width = searchW
+
 	m.refreshViewport()
+}
+
+func (m *Model) isSearchFiltering() bool {
+	return strings.TrimSpace(m.searchInput.Value()) != ""
+}
+
+func (m *Model) visibleChats() []*db.Chat {
+	if m.isSearchFiltering() {
+		return m.searchResults
+	}
+	return m.currentChats()
+}
+
+func (m *Model) enterSearchMode(initialQuery string) tea.Cmd {
+	if !m.searchActive {
+		m.preSearchChat = m.activeChat
+	}
+	m.searchActive = true
+	m.focus = views.FocusSearch
+	m.input.Blur()
+	if initialQuery != "" {
+		m.searchInput.SetValue(initialQuery)
+		m.searchInput.CursorEnd()
+	}
+	m.updateSearchResults()
+	return tea.Batch(m.searchInput.Focus(), m.previewSelectedSearchChat())
+}
+
+func (m *Model) exitSearchMode(restoreChat bool) tea.Cmd {
+	prev := m.preSearchChat
+	m.searchActive = false
+	m.searchResults = nil
+	m.searchInput.Reset()
+	m.searchInput.Blur()
+	m.preSearchChat = nil
+	m.focus = views.FocusList
+
+	curChats := m.currentChats()
+	if restoreChat && prev != nil {
+		m.activeChat = prev
+		for i, c := range curChats {
+			if c.JID == prev.JID {
+				m.selectedChatIdx = i
+				break
+			}
+		}
+		if len(curChats) == 0 {
+			m.selectedChatIdx = 0
+		} else if m.selectedChatIdx >= len(curChats) {
+			m.selectedChatIdx = len(curChats) - 1
+		}
+		m.refreshViewport()
+	} else {
+		if len(curChats) == 0 {
+			m.selectedChatIdx = 0
+		} else if m.selectedChatIdx >= len(curChats) {
+			m.selectedChatIdx = len(curChats) - 1
+		} else if m.selectedChatIdx < 0 {
+			m.selectedChatIdx = 0
+		}
+	}
+	return nil
+}
+
+func (m *Model) updateSearchResults() {
+	q := strings.TrimSpace(m.searchInput.Value())
+	if q == "" {
+		m.searchResults = nil
+		m.selectedChatIdx = 0
+		return
+	}
+	m.searchResults = SearchContactsAndChats(q, m.chats, m.contacts)
+	m.selectedChatIdx = 0
+}
+
+func (m *Model) previewSelectedSearchChat() tea.Cmd {
+	list := m.visibleChats()
+	if len(list) == 0 {
+		m.activeChat = nil
+		m.refreshViewport()
+		return nil
+	}
+	if m.selectedChatIdx < 0 {
+		m.selectedChatIdx = 0
+	} else if m.selectedChatIdx >= len(list) {
+		m.selectedChatIdx = len(list) - 1
+	}
+	target := list[m.selectedChatIdx]
+	if target.IsDirectoryOnly {
+		m.activeChat = target
+		m.vp.SetContent(fmt.Sprintf("Nenhuma mensagem local com %s (%s).\n\nPressione Enter para iniciar a conversa e enviar uma mensagem.", target.Name, db.FormatPhoneDisplay(target.JID)))
+		return nil
+	}
+	m.activeChat = target
+	if _, ok := m.messages[target.JID]; ok {
+		m.refreshViewport()
+		m.vp.GotoBottom()
+		return nil
+	}
+	m.vp.SetContent("Carregando mensagens...")
+	return m.loadMessagesCmd(target.JID, initialMessageLimit)
+}
+
+func (m *Model) openOrMaterializeChat(target *db.Chat) tea.Cmd {
+	if target == nil {
+		return nil
+	}
+
+	var existing *db.Chat
+	for _, c := range m.chats {
+		if c.JID == target.JID {
+			existing = c
+			break
+		}
+	}
+	if existing == nil {
+		newChat := &db.Chat{
+			JID:             target.JID,
+			Name:            target.Name,
+			IsGroup:         target.IsGroup,
+			LastMessage:     "",
+			LastMessageTime: time.Now(),
+		}
+		_ = m.store.UpsertChat(newChat)
+		m.chats = append([]*db.Chat{newChat}, m.chats...)
+		existing = newChat
+	}
+
+	m.searchActive = false
+	m.searchResults = nil
+	m.searchInput.Reset()
+	m.searchInput.Blur()
+	m.preSearchChat = nil
+
+	if existing.IsArchived {
+		m.activeTab = 3
+	} else if existing.IsGroup && m.activeTab == 0 {
+		m.activeTab = 1
+	} else if !existing.IsGroup && m.activeTab == 1 {
+		m.activeTab = 0
+	}
+
+	curChats := m.currentChats()
+	idx := -1
+	for i, c := range curChats {
+		if c.JID == existing.JID {
+			idx = i
+			break
+		}
+	}
+	if idx == -1 {
+		if existing.IsArchived {
+			m.activeTab = 3
+		} else {
+			m.activeTab = 2
+		}
+		curChats = m.currentChats()
+		for i, c := range curChats {
+			if c.JID == existing.JID {
+				idx = i
+				break
+			}
+		}
+	}
+
+	var loadCmd tea.Cmd
+	if idx >= 0 {
+		loadCmd = m.selectChat(idx, true)
+	}
+	m.focus = views.FocusInput
+	focusCmd := m.input.Focus()
+	return tea.Batch(loadCmd, focusCmd)
 }
 
 // currentChats retorna a lista filtrada de chats com base na aba ativa (0: Contatos, 1: Grupos, 2: Todos, 3: Arquivados)
@@ -773,55 +1080,26 @@ func (m *Model) handleInputSubmit(inputVal string) tea.Cmd {
 		return nil
 	}
 
+	if inputVal == "/find" || inputVal == "/search" || inputVal == "/s" {
+		return m.enterSearchMode("")
+	}
+
 	if strings.HasPrefix(inputVal, "/find ") || strings.HasPrefix(inputVal, "/search ") || strings.HasPrefix(inputVal, "/s ") {
 		query := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(inputVal, "/find "), "/search "), "/s "))
 		if query == "" {
-			m.status = "Uso: /find <nome ou número>"
-			return nil
+			return m.enterSearchMode("")
 		}
-		queryLower := strings.ToLower(query)
-		var foundChat *db.Chat
-		for _, c := range m.chats {
-			if strings.Contains(strings.ToLower(c.Name), queryLower) || strings.Contains(strings.ToLower(c.JID), queryLower) {
-				foundChat = c
-				break
-			}
-		}
-		if foundChat == nil {
+		matches := SearchContactsAndChats(query, m.chats, m.contacts)
+		if len(matches) == 0 {
 			m.status = fmt.Sprintf("Nenhuma conversa encontrada para '%s'", query)
 			return nil
 		}
-
-		if foundChat.IsArchived {
-			m.activeTab = 3
-		} else if foundChat.IsGroup && m.activeTab == 0 {
-			m.activeTab = 1
-		} else if !foundChat.IsGroup && m.activeTab == 1 {
-			m.activeTab = 0
+		if len(matches) == 1 {
+			m.status = fmt.Sprintf("Conversa selecionada: %s", matches[0].Name)
+			return m.openOrMaterializeChat(matches[0])
 		}
-
-		curChats := m.currentChats()
-		for i, c := range curChats {
-			if c.JID == foundChat.JID {
-				m.selectedChatIdx = i
-				m.status = fmt.Sprintf("Conversa selecionada: %s", foundChat.Name)
-				return m.selectChat(i, true)
-			}
-		}
-		if foundChat.IsArchived {
-			m.activeTab = 3
-		} else {
-			m.activeTab = 2
-		}
-		curChats = m.currentChats()
-		for i, c := range curChats {
-			if c.JID == foundChat.JID {
-				m.selectedChatIdx = i
-				m.status = fmt.Sprintf("Conversa selecionada: %s", foundChat.Name)
-				return m.selectChat(i, true)
-			}
-		}
-		return nil
+		m.status = fmt.Sprintf("%d contatos encontrados para '%s' — use ↑/↓ e Enter", len(matches), query)
+		return m.enterSearchMode(query)
 	}
 
 	if inputVal == "/archive" || inputVal == "/arquivar" {
@@ -896,7 +1174,7 @@ func (m *Model) handleInputSubmit(inputVal string) tea.Cmd {
 	}
 
 	if inputVal == "/help" || inputVal == "/ajuda" || inputVal == "/?" {
-		m.status = "Comandos: /to <núm> <msg> | /find <termo> | /archive | /unarchive | /name <novo nome> | /more | /new <núm> | /clear"
+		m.status = "Comandos: Ctrl+F buscar | /to <núm> <msg> | /find <termo> | /archive | /unarchive | /name <novo nome> | /more | /new <núm> | /clear"
 		return nil
 	}
 

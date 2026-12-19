@@ -19,6 +19,9 @@ func RenderChatList(
 	focused bool,
 	activeTab int,
 	contactCount, groupCount, allCount, archivedCount int,
+	searchActive bool,
+	searchInputView string,
+	searchQuery string,
 ) string {
 	innerW := width - 2
 	innerH := height - 2
@@ -74,10 +77,41 @@ func RenderChatList(
 	tabBar := lipgloss.JoinHorizontal(lipgloss.Top, tab0, " ", tab1, " ", tab2, " ", tab3)
 	tabBarDivider := styles.TabDividerStyle.Render(strings.Repeat("─", innerW))
 	header := lipgloss.JoinVertical(lipgloss.Left, tabBar, tabBarDivider)
+	if searchActive || searchQuery != "" {
+		countBadge := ""
+		if searchQuery != "" {
+			countBadge = styles.SearchCountStyle.Render(fmt.Sprintf(" %d", len(chats)))
+		}
+		barStyle := styles.SearchBarInactiveStyle
+		if searchActive {
+			barStyle = styles.SearchBarActiveStyle
+		}
+		barContent := strings.ReplaceAll(searchInputView, "\n", " ")
+		if countBadge != "" {
+			availW := innerW - 2 - lipgloss.Width(countBadge)
+			if availW < 1 {
+				availW = 1
+			}
+			barContent = lipgloss.NewStyle().MaxWidth(availW).MaxHeight(1).Render(barContent)
+			gap := availW - lipgloss.Width(barContent)
+			if gap < 0 {
+				gap = 0
+			}
+			barContent = barContent + strings.Repeat(" ", gap) + countBadge
+		}
+		searchRow := barStyle.Width(innerW).MaxWidth(innerW).MaxHeight(1).Render(barContent)
+		header = lipgloss.JoinVertical(lipgloss.Left, tabBar, searchRow, tabBarDivider)
+	}
 
 	if len(chats) == 0 {
 		emptyMsgText := "Nenhum contato com mensagem."
-		if activeTab == 1 {
+		if searchQuery != "" {
+			maxQ := innerW - 24
+			if maxQ < 4 {
+				maxQ = innerW - 4
+			}
+			emptyMsgText = fmt.Sprintf("Nenhum contato para \"%s\".", truncateDisplay(searchQuery, maxQ))
+		} else if activeTab == 1 {
 			emptyMsgText = "Nenhum grupo ativo."
 		} else if activeTab == 2 {
 			emptyMsgText = "Nenhuma conversa ativa."
@@ -85,7 +119,9 @@ func RenderChatList(
 			emptyMsgText = "Nenhuma conversa arquivada."
 		}
 		emptySub := "Use:\n/to <numero> <msg>\npara iniciar um chat."
-		if activeTab == 3 {
+		if searchQuery != "" {
+			emptySub = "Pressione Esc para\nlimpar a busca."
+		} else if activeTab == 3 {
 			emptySub = "Conversas e grupos\narquivados no WhatsApp\naparecerão aqui."
 		}
 		emptyMsg := lipgloss.NewStyle().
@@ -103,11 +139,15 @@ func RenderChatList(
 
 	headerHeight := lipgloss.Height(header)
 	availableListH := innerH - headerHeight
+	if availableListH < 2 {
+		style := styles.ChatListPanelStyle
+		if focused {
+			style = styles.ChatListPanelFocusStyle
+		}
+		return style.Width(innerW).Height(innerH).MaxHeight(height).Render(header)
+	}
 	// Cada item de chat consome 2 linhas na interface
 	itemsPerPage := availableListH / 2
-	if itemsPerPage < 1 {
-		itemsPerPage = 1
-	}
 
 	// Cálculo da janela de rolagem para manter o item selecionado visível
 	startIdx := 0
@@ -128,8 +168,11 @@ func RenderChatList(
 		if name == "" {
 			name = chat.JID
 		}
-		if chat.IsGroup && (activeTab == 2 || activeTab == 3) {
+		if chat.IsGroup && (activeTab == 2 || activeTab == 3 || searchActive || searchQuery != "") {
 			name = "👥 " + name
+		}
+		if chat.IsArchived && (searchActive || searchQuery != "") {
+			name = name + " [Arq]"
 		}
 
 		timeStr := ""
@@ -159,7 +202,9 @@ func RenderChatList(
 
 		// Linha 2: Prévia da última mensagem + Contador de não lidos
 		preview := chat.LastMessage
-		if preview == "" {
+		if preview == "" && chat.IsDirectoryOnly {
+			preview = "📱 " + db.FormatPhoneDisplay(chat.JID)
+		} else if preview == "" {
 			preview = "(sem mensagens)"
 		}
 		preview = strings.ReplaceAll(preview, "\n", " ")
