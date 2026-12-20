@@ -737,6 +737,27 @@ func (s *Store) GetMessages(chatJID string, limit int) ([]*Message, error) {
 	return messages, nil
 }
 
+// GetOldestMessage retorna a mensagem mais antiga armazenada localmente para uma conversa
+func (s *Store) GetOldestMessage(chatJID string) (*Message, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	chatJID = s.canonicalizeJIDUnlocked(chatJID)
+	var m Message
+	query := `
+	SELECT id, chat_jid, sender_jid, COALESCE(sender_name, ''), text, timestamp, is_from_me, status
+	FROM local_messages
+	WHERE chat_jid = ?
+	ORDER BY timestamp ASC
+	LIMIT 1
+	`
+	err := s.db.QueryRow(query, chatJID).Scan(&m.ID, &m.ChatJID, &m.SenderJID, &m.SenderName, &m.Text, &m.Timestamp, &m.IsFromMe, &m.Status)
+	if err != nil {
+		return nil, err
+	}
+	return &m, nil
+}
+
 // UpdateChatName atualiza o nome de exibição de um contato/chat
 func (s *Store) UpdateChatName(chatJID string, name string) error {
 	s.mu.Lock()

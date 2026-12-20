@@ -40,8 +40,15 @@ type MsgSendResult struct {
 
 // MsgLoadedMessages transporta mensagens lidas do SQLite em segundo plano
 type MsgLoadedMessages struct {
-	ChatJID  string
-	Messages []*db.Message
+	ChatJID       string
+	Messages      []*db.Message
+	RequestedMore bool
+}
+
+// MsgHistorySyncRequested indica o resultado do pedido de histórico anterior ao celular
+type MsgHistorySyncRequested struct {
+	ChatJID string
+	Err     error
 }
 
 // MsgClipboardPasted transporta texto lido da área de transferência
@@ -73,8 +80,9 @@ type Model struct {
 	activeTab       int // 0: Contatos (1 a 1), 1: Grupos, 2: Todos, 3: Arquivados
 	selectedChatIdx int
 	activeChat      *db.Chat
-	messages        map[string][]*db.Message
-	renderedCache   map[string]string
+	messages               map[string][]*db.Message
+	renderedCache          map[string]string
+	historyRequestInFlight map[string]bool
 
 	searchInput   textinput.Model
 	searchActive  bool
@@ -139,8 +147,9 @@ func NewModel(client *whatsapp.Client, store *db.Store) *Model {
 		state:         initialState,
 		focus:         views.FocusInput,
 		status:        status,
-		messages:      make(map[string][]*db.Message),
-		renderedCache: make(map[string]string),
+		messages:               make(map[string][]*db.Message),
+		renderedCache:          make(map[string]string),
+		historyRequestInFlight: make(map[string]bool),
 		searchInput:   si,
 		vp:            vp,
 		input:         ta,
@@ -261,18 +270,60 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case MsgLoadedMessages:
 		oldCount := len(m.messages[msg.ChatJID])
+		prevTotalLines := m.vp.TotalLineCount()
+		prevYOffset := m.vp.YOffset
 		m.messages[msg.ChatJID] = msg.Messages
 		m.clearChatCache(msg.ChatJID)
 		if m.activeChat != nil && m.activeChat.JID == msg.ChatJID {
 			m.refreshViewport()
+			newCount := len(msg.Messages)
 			if oldCount == 0 {
 				m.vp.GotoBottom()
+			} else if newCount > oldCount {
+				delta := m.vp.TotalLineCount() - prevTotalLines
+				if delta > 0 {
+					m.vp.SetYOffset(prevYOffset + delta)
+				}
+				m.status = fmt.Sprintf("Carregadas %d mensagens (+%d anteriores)", newCount, newCount-oldCount)
+				delete(m.historyRequestInFlight, msg.ChatJID)
+			} else if msg.RequestedMore {
+				if newCount > 0 && !m.historyRequestInFlight[msg.ChatJID] {
+					m.historyRequestInFlight[msg.ChatJID] = true
+					m.status = "Solicitando mensagens anteriores ao celular (WhatsApp)..."
+					cmds = append(cmds, m.requestOlderHistoryCmd(msg.ChatJID, msg.Messages[0], 50))
+				} else if newCount == 0 {
+					m.status = "Nenhuma mensagem anterior encontrada para esta conversa"
+				} else {
+					m.status = "Aguardando resposta do celular com mensagens anteriores..."
+				}
 			}
-			newCount := len(msg.Messages)
-			if newCount > oldCount && oldCount > 0 {
-				m.status = fmt.Sprintf("Carregadas %d mensagens no total", newCount)
-			} else if newCount == oldCount && oldCount > 0 {
-				m.status = "Início da conversa alcançado (não há mensagens anteriores)"
+		}
+
+	case MsgHistorySyncRequested:
+		if msg.Err != nil {
+			delete(m.historyRequestInFlight, msg.ChatJID)
+			if m.activeChat != nil && m.activeChat.JID == msg.ChatJID {
+				m.status = fmt.Sprintf("Início do histórico local alcançado (%v)", msg.Err)
+			}
+		} else {
+			if m.activeChat != nil && m.activeChat.JID == msg.ChatJID {
+				m.status = "Pedido de histórico enviado ao celular — aguardando mensagens..."
+			}
+		}
+
+	case whatsapp.MsgHistorySynced:
+		for _, jid := range msg.ChatJIDs {
+			canon := m.store.CanonicalizeJID(jid)
+			delete(m.historyRequestInFlight, canon)
+			m.clearChatCache(canon)
+			if m.activeChat != nil && m.store.CanonicalizeJID(m.activeChat.JID) == canon {
+				limit := len(m.messages[canon]) + 50
+				if limit < initialMessageLimit {
+					limit = initialMessageLimit
+				}
+				cmds = append(cmds, m.loadMessagesCmd(canon, limit, false))
+			} else {
+				delete(m.messages, canon)
 			}
 		}
 
@@ -619,11 +670,24 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 
 		case views.FocusMessages:
-			if msg.String() == "/" {
+			switch msg.String() {
+			case "/":
 				return m, m.enterSearchMode("")
+			case "r":
+				return m, m.triggerLoadOlderMessages()
+			default:
+				wasAtTop := m.vp.AtTop()
+				m.vp, cmd = m.vp.Update(msg)
+				cmds = append(cmds, cmd)
+				if wasAtTop {
+					switch msg.String() {
+					case "up", "k", "pgup", "ctrl+u":
+						if loadCmd := m.triggerLoadOlderMessages(); loadCmd != nil {
+							cmds = append(cmds, loadCmd)
+						}
+					}
+				}
 			}
-			m.vp, cmd = m.vp.Update(msg)
-			cmds = append(cmds, cmd)
 
 		case views.FocusInput:
 			if msg.Type == tea.KeyEnter && !msg.Alt {
@@ -866,7 +930,7 @@ func (m *Model) previewSelectedSearchChat() tea.Cmd {
 		return nil
 	}
 	m.vp.SetContent("Carregando mensagens...")
-	return m.loadMessagesCmd(target.JID, initialMessageLimit)
+	return m.loadMessagesCmd(target.JID, initialMessageLimit, false)
 }
 
 func (m *Model) openOrMaterializeChat(target *db.Chat) tea.Cmd {
@@ -1014,17 +1078,39 @@ func (m *Model) selectChat(idx int, enterChat bool) tea.Cmd {
 
 	// Se não estiver em memória, carrega em background sem travar a navegação
 	m.vp.SetContent("Carregando mensagens...")
-	return m.loadMessagesCmd(chatJID, initialMessageLimit)
+	return m.loadMessagesCmd(chatJID, initialMessageLimit, false)
 }
 
-func (m *Model) loadMessagesCmd(chatJID string, limit int) tea.Cmd {
+func (m *Model) loadMessagesCmd(chatJID string, limit int, requestedMore bool) tea.Cmd {
 	return func() tea.Msg {
 		msgs, err := m.store.GetMessages(chatJID, limit)
 		if err != nil {
-			return MsgLoadedMessages{ChatJID: chatJID, Messages: nil}
+			return MsgLoadedMessages{ChatJID: chatJID, Messages: nil, RequestedMore: requestedMore}
 		}
-		return MsgLoadedMessages{ChatJID: chatJID, Messages: msgs}
+		return MsgLoadedMessages{ChatJID: chatJID, Messages: msgs, RequestedMore: requestedMore}
 	}
+}
+
+func (m *Model) requestOlderHistoryCmd(chatJID string, oldest *db.Message, count int) tea.Cmd {
+	return func() tea.Msg {
+		err := m.client.RequestOlderMessages(chatJID, oldest, count)
+		return MsgHistorySyncRequested{ChatJID: chatJID, Err: err}
+	}
+}
+
+func (m *Model) triggerLoadOlderMessages() tea.Cmd {
+	if m.activeChat == nil {
+		m.status = "Nenhuma conversa selecionada para carregar histórico"
+		return nil
+	}
+	chatJID := m.activeChat.JID
+	curCount := len(m.messages[chatJID])
+	newLimit := curCount + 50
+	if curCount == 0 {
+		newLimit = initialMessageLimit + 50
+	}
+	m.status = "Carregando mensagens anteriores..."
+	return m.loadMessagesCmd(chatJID, newLimit, true)
 }
 
 func (m *Model) refreshViewport() {
@@ -1310,15 +1396,8 @@ func (m *Model) handleInputSubmit(inputVal string) tea.Cmd {
 		return nil
 	}
 
-	if inputVal == "/more" || inputVal == "/load" {
-		if m.activeChat == nil {
-			m.status = "Nenhuma conversa selecionada para carregar histórico"
-			return nil
-		}
-		curLimit := len(m.messages[m.activeChat.JID])
-		newLimit := curLimit + 35
-		m.status = "Carregando mensagens anteriores..."
-		return m.loadMessagesCmd(m.activeChat.JID, newLimit)
+	if inputVal == "/more" || inputVal == "/load" || inputVal == "/reload" || inputVal == "/sync" {
+		return m.triggerLoadOlderMessages()
 	}
 
 	if inputVal == "/copy" || inputVal == "/cp" || inputVal == "/copiar" ||
@@ -1329,7 +1408,7 @@ func (m *Model) handleInputSubmit(inputVal string) tea.Cmd {
 	}
 
 	if inputVal == "/help" || inputVal == "/ajuda" || inputVal == "/?" {
-		m.status = "Comandos: Ctrl+F buscar | /copy [N|r] | /to <núm> <msg> | /find <termo> | /archive | /unarchive | /name <novo nome> | /more | /new <núm> | /clear"
+		m.status = "Comandos: Ctrl+F buscar | /copy [N|r] | /to <núm> <msg> | /find <termo> | /archive | /unarchive | /name <novo nome> | /more (/reload) | /new <núm> | /clear"
 		return nil
 	}
 

@@ -351,6 +351,7 @@ func (c *Client) handleHistorySync(sync *waHistorySync.HistorySync) {
 
 	var msgsBatch []*db.Message
 	var chatsBatch []*db.Chat
+	syncedChats := make(map[string]struct{})
 
 	for _, conv := range sync.GetConversations() {
 		chatJIDStr := conv.GetID()
@@ -410,6 +411,7 @@ func (c *Client) handleHistorySync(sync *waHistorySync.HistorySync) {
 				IsFromMe:   evtMsg.Info.IsFromMe,
 				Status:     "DELIVERED",
 			})
+			syncedChats[c.store.CanonicalizeJID(chatJID.String())] = struct{}{}
 		}
 
 		if lastMsgTime.IsZero() {
@@ -438,6 +440,17 @@ func (c *Client) handleHistorySync(sync *waHistorySync.HistorySync) {
 
 	// Sincroniza timestamps com as mensagens reais para ordenar pelos mais recentes
 	_ = c.store.SyncChatTimestamps()
+
+	if len(syncedChats) > 0 {
+		chatJIDs := make([]string, 0, len(syncedChats))
+		for jid := range syncedChats {
+			chatJIDs = append(chatJIDs, jid)
+		}
+		c.dispatch(MsgHistorySynced{
+			ChatJIDs:   chatJIDs,
+			IsOnDemand: sync.GetSyncType() == waHistorySync.HistorySync_ON_DEMAND,
+		})
+	}
 
 	// Recarrega conversas para a UI
 	chats, err := c.store.GetAllChats()
@@ -691,4 +704,47 @@ func (c *Client) SetChatArchived(targetJID types.JID, archive bool) error {
 		return c.cli.SendAppState(ctx, patch)
 	}
 	return nil
+}
+
+// RequestOlderMessages solicita ao celular um bloco de histórico anterior à mensagem mais antiga local
+func (c *Client) RequestOlderMessages(chatJIDStr string, oldest *db.Message, count int) error {
+	c.mu.RLock()
+	connected := c.connected
+	c.mu.RUnlock()
+
+	if c.cli == nil || !connected {
+		return fmt.Errorf("WhatsApp desconectado")
+	}
+
+	canonJID := c.store.CanonicalizeJID(chatJIDStr)
+	if oldest == nil && c.store != nil {
+		oldest, _ = c.store.GetOldestMessage(canonJID)
+	}
+	if oldest == nil || oldest.ID == "" {
+		return fmt.Errorf("sem mensagem local anterior para solicitar histórico ao celular")
+	}
+
+	targetJID, err := types.ParseJID(canonJID)
+	if err != nil {
+		return fmt.Errorf("JID inválido: %w", err)
+	}
+
+	if count <= 0 {
+		count = 50
+	}
+
+	req := c.cli.BuildHistorySyncRequest(&types.MessageInfo{
+		MessageSource: types.MessageSource{
+			Chat:     targetJID,
+			IsFromMe: oldest.IsFromMe,
+		},
+		ID:        oldest.ID,
+		Timestamp: oldest.Timestamp,
+	}, count)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	_, err = c.cli.SendPeerMessage(ctx, req)
+	return err
 }

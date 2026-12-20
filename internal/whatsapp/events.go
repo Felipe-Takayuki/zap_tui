@@ -59,3 +59,9 @@ type MsgChatArchived struct {
 	JID      string
 	Archived bool
 }
+
+// MsgHistorySynced é despachado quando mensagens de histórico são gravadas no banco local
+type MsgHistorySynced struct {
+	ChatJIDs   []string
+	IsOnDemand bool
+}

@@ -674,3 +674,62 @@ func TestStore_UpdateChatLastMessage_PreservesKnownName(t *testing.T) {
 		t.Errorf("novo grupo com campos inesperados: %+v", newGroup)
 	}
 }
+
+func TestStore_GetOldestMessage(t *testing.T) {
+	tempDB := "test_oldest_message.sqlite"
+	defer os.Remove(tempDB)
+	defer os.Remove(tempDB + "-wal")
+	defer os.Remove(tempDB + "-shm")
+
+	store, err := NewStore(tempDB)
+	if err != nil {
+		t.Fatalf("falha ao criar banco de teste: %v", err)
+	}
+	defer store.Close()
+
+	chatJID := "5511999998888@s.whatsapp.net"
+
+	// Chat sem mensagens deve retornar erro
+	if msg, err := store.GetOldestMessage(chatJID); err == nil || msg != nil {
+		t.Fatalf("esperado erro para chat sem mensagens, obtido msg=%+v err=%v", msg, err)
+	}
+
+	now := time.Now().Truncate(time.Second)
+	msgs := []*Message{
+		{
+			ID:        "MSG-NEW",
+			ChatJID:   chatJID,
+			SenderJID: chatJID,
+			Text:      "Mais recente",
+			Timestamp: now,
+			Status:    "DELIVERED",
+		},
+		{
+			ID:        "MSG-OLDEST",
+			ChatJID:   chatJID,
+			SenderJID: chatJID,
+			Text:      "Mais antiga",
+			Timestamp: now.Add(-2 * time.Hour),
+			Status:    "DELIVERED",
+		},
+		{
+			ID:        "MSG-MID",
+			ChatJID:   chatJID,
+			SenderJID: chatJID,
+			Text:      "Intermediária",
+			Timestamp: now.Add(-1 * time.Hour),
+			Status:    "DELIVERED",
+		},
+	}
+	if err := store.SaveMessagesBatch(msgs); err != nil {
+		t.Fatalf("SaveMessagesBatch falhou: %v", err)
+	}
+
+	oldest, err := store.GetOldestMessage(chatJID)
+	if err != nil {
+		t.Fatalf("GetOldestMessage falhou: %v", err)
+	}
+	if oldest.ID != "MSG-OLDEST" || oldest.Text != "Mais antiga" {
+		t.Errorf("mensagem mais antiga inesperada: %+v", oldest)
+	}
+}
