@@ -160,6 +160,7 @@ func TestModel_Reply_CommandsAndValidation(t *testing.T) {
 	}
 
 	chat := seedReplyChat(t, m, store)
+	m.status = "Conectado"
 
 	// /r sem argumento -> seleciona última mensagem (#1 = msg-4)
 	if cmd := m.handleInputSubmit("/r"); cmd != nil {
@@ -168,19 +169,22 @@ func TestModel_Reply_CommandsAndValidation(t *testing.T) {
 	if m.replyingTo == nil || m.replyingTo.ID != "msg-4" {
 		t.Fatalf("esperava replyingTo msg-4, obteve %+v", m.replyingTo)
 	}
-	if !strings.Contains(m.status, "Você") {
-		t.Errorf("esperava autor 'Você' no status, obteve %q", m.status)
+	if !strings.Contains(m.replyBannerText(), "Você") {
+		t.Errorf("esperava autor 'Você' no replyBannerText, obteve %q", m.replyBannerText())
+	}
+	if m.status != "Conectado" {
+		t.Errorf("esperava status 'Conectado' ao entrar em modo resposta, obteve %q", m.status)
 	}
 
-	// /cancel limpa resposta ativa
+	// /cancel limpa resposta ativa e mantém status Conectado
 	if cmd := m.handleInputSubmit("/cancel"); cmd != nil {
 		t.Errorf("esperava cmd nil ao cancelar")
 	}
 	if m.replyingTo != nil {
 		t.Fatalf("esperava replyingTo nil após /cancel")
 	}
-	if !strings.Contains(m.status, "Resposta cancelada") {
-		t.Errorf("status inesperado após /cancel: %q", m.status)
+	if m.status != "Conectado" {
+		t.Errorf("esperava status 'Conectado' após /cancel, obteve %q", m.status)
 	}
 
 	// /r 2 -> penúltima (#2 = msg-3) em modo banner
@@ -203,6 +207,44 @@ func TestModel_Reply_CommandsAndValidation(t *testing.T) {
 	_ = m.handleInputSubmit("/cancelar")
 	if m.replyingTo != nil {
 		t.Fatalf("esperava replyingTo nil após /cancelar")
+	}
+	if m.status != "Conectado" {
+		t.Errorf("esperava status 'Conectado' após /cancelar, obteve %q", m.status)
+	}
+
+	// MsgSendResult com sucesso restaura status Conectado se estava com '↩ ' ou 'Erro ao enviar:'
+	m.status = "↩ Respondendo a Carlos"
+	_, _ = m.Update(MsgSendResult{
+		Message: &db.Message{
+			ID:         "msg-5",
+			ChatJID:    chat.JID,
+			SenderJID:  "me",
+			SenderName: "Você",
+			Text:       "Resposta enviada!",
+			IsFromMe:   true,
+			Timestamp:  time.Now(),
+			Status:     "SENT",
+		},
+	})
+	if m.status != "Conectado" {
+		t.Errorf("esperava status 'Conectado' após MsgSendResult sem erro, obteve %q", m.status)
+	}
+
+	m.status = "Erro ao enviar: falha temporária"
+	_, _ = m.Update(MsgSendResult{
+		Message: &db.Message{
+			ID:         "msg-6",
+			ChatJID:    chat.JID,
+			SenderJID:  "me",
+			SenderName: "Você",
+			Text:       "Resposta reenviada!",
+			IsFromMe:   true,
+			Timestamp:  time.Now(),
+			Status:     "SENT",
+		},
+	})
+	if m.status != "Conectado" {
+		t.Errorf("esperava status 'Conectado' após MsgSendResult limpar erro, obteve %q", m.status)
 	}
 
 	// /r 2 Obrigado! -> envio direto retorna tea.Cmd sem deixar banner aberto
@@ -272,10 +314,11 @@ func TestModel_Reply_EscCancellationTwoSteps(t *testing.T) {
 	defer cleanup()
 
 	chat := seedReplyChat(t, m, store)
+	m.status = "Conectado"
 	m.setReplyingTo(m.messages[chat.JID][1])
 	m.focus = views.FocusInput
 
-	// Primeiro Esc: cancela reply, mantém FocusInput
+	// Primeiro Esc: cancela reply, mantém FocusInput e status Conectado
 	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	if m.replyingTo != nil {
 		t.Fatalf("esperava replyingTo nil após primeiro Esc")
@@ -283,8 +326,8 @@ func TestModel_Reply_EscCancellationTwoSteps(t *testing.T) {
 	if m.focus != views.FocusInput {
 		t.Fatalf("esperava permanecer em FocusInput após primeiro Esc, obteve %v", m.focus)
 	}
-	if !strings.Contains(m.status, "Resposta cancelada") {
-		t.Errorf("status inesperado após primeiro Esc: %q", m.status)
+	if m.status != "Conectado" {
+		t.Errorf("esperava status 'Conectado' após primeiro Esc, obteve %q", m.status)
 	}
 
 	// Segundo Esc: sai de FocusInput para FocusList

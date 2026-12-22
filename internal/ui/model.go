@@ -459,6 +459,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.Err != nil {
 			m.status = fmt.Sprintf("Erro ao enviar: %v", msg.Err)
 		} else {
+			if strings.HasPrefix(m.status, "↩ ") || strings.HasPrefix(m.status, "Erro ao enviar:") {
+				m.status = "Conectado"
+			}
 			m.handleOutgoingMessage(msg.Message)
 		}
 
@@ -557,7 +560,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			if m.replyingTo != nil && m.focus == views.FocusInput {
 				m.clearReply()
-				m.status = "Resposta cancelada"
+				if m.status != "Conectado" && !strings.HasPrefix(m.status, "Erro") && !strings.HasPrefix(m.status, "Desconectado") && !strings.HasPrefix(m.status, "Falha") {
+					m.status = "Conectado"
+				}
 				return m, nil
 			}
 			wasMessages := m.focus == views.FocusMessages
@@ -753,7 +758,6 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						target := msgs[m.selectedMsgIdx]
 						m.focus = views.FocusInput
 						m.setReplyingTo(target)
-						m.status = fmt.Sprintf("↩ Respondendo a %s — digite sua mensagem ou Esc para cancelar", replyAuthorLabel(target))
 						return m, m.input.Focus()
 					}
 				}
@@ -920,6 +924,9 @@ func (m *Model) setReplyingTo(msg *db.Message) {
 
 func (m *Model) clearReply() {
 	m.replyingTo = nil
+	if strings.HasPrefix(m.status, "↩ ") || strings.HasPrefix(m.status, "Erro ao enviar:") {
+		m.status = "Conectado"
+	}
 	m.syncInputHeight()
 	m.refreshViewport()
 }
@@ -1594,7 +1601,9 @@ func (m *Model) handleInputSubmit(inputVal string) tea.Cmd {
 	if inputVal == "/cancel" || inputVal == "/cancelar" {
 		if m.replyingTo != nil {
 			m.clearReply()
-			m.status = "Resposta cancelada"
+			if m.status != "Conectado" && !strings.HasPrefix(m.status, "Erro") && !strings.HasPrefix(m.status, "Desconectado") && !strings.HasPrefix(m.status, "Falha") {
+				m.status = "Conectado"
+			}
 		} else {
 			m.status = "Nenhuma resposta ativa para cancelar"
 		}
@@ -1728,7 +1737,6 @@ func (m *Model) handleReplyCommand(inputVal string) tea.Cmd {
 	}
 
 	m.setReplyingTo(target)
-	m.status = fmt.Sprintf("↩ Respondendo a %s — digite sua mensagem ou Esc para cancelar", replyAuthorLabel(target))
 	return nil
 }
 
