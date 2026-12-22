@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"strconv"
@@ -65,6 +66,11 @@ type MsgClipboardCopied struct {
 	Err     error
 }
 
+// MsgReconnectResult indica o resultado assíncrono de uma tentativa manual de reconexão
+type MsgReconnectResult struct {
+	Err error
+}
+
 // Model é o modelo raiz do Bubble Tea
 type Model struct {
 	state   ScreenState
@@ -97,9 +103,11 @@ type Model struct {
 	width  int
 	height int
 
-	clipboard clipboard.Provider
-	client    *whatsapp.Client
-	store     *db.Store
+	clipboard    clipboard.Provider
+	client       *whatsapp.Client
+	store        *db.Store
+	reconnecting bool
+	reconnectFn  func(context.Context) error
 }
 
 // SetClipboard permite injetar um Provider de área de transferência (ex.: em testes)
@@ -145,21 +153,27 @@ func NewModel(client *whatsapp.Client, store *db.Store) *Model {
 		status = "Aguardando geração do QR Code..."
 	}
 
+	var reconnectFn func(context.Context) error
+	if client != nil {
+		reconnectFn = client.Reconnect
+	}
+
 	m := &Model{
-		state:         initialState,
-		focus:         views.FocusInput,
-		status:        status,
+		state:                  initialState,
+		focus:                  views.FocusInput,
+		status:                 status,
 		messages:               make(map[string][]*db.Message),
 		renderedCache:          make(map[string]string),
 		historyRequestInFlight: make(map[string]bool),
-		searchInput:   si,
-		vp:            vp,
-		input:         ta,
-		clipboard:     clipboard.NewSystemProvider(),
-		client:        client,
-		store:         store,
-		width:         80,
-		height:        24,
+		searchInput:            si,
+		vp:                     vp,
+		input:                  ta,
+		clipboard:              clipboard.NewSystemProvider(),
+		client:                 client,
+		store:                  store,
+		reconnectFn:            reconnectFn,
+		width:                  80,
+		height:                 24,
 	}
 
 	return m
@@ -216,18 +230,39 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.status = "Aguardando leitura do QR Code"
 
 	case whatsapp.MsgConnected:
+		m.reconnecting = false
 		m.state = StateChat
 		m.status = "Conectado"
 		m.userJID = msg.UserJID.User
 		m.userName = msg.PushName
 
 	case whatsapp.MsgDisconnected:
-		m.status = "Desconectado: " + msg.Reason
+		m.reconnecting = false
+		if msg.Reason != "" {
+			m.status = fmt.Sprintf("Desconectado (%s) — Ctrl+R ou /reconnect", msg.Reason)
+		} else {
+			m.status = "Desconectado — Ctrl+R ou /reconnect"
+		}
 
 	case whatsapp.MsgLoggedOut:
+		m.reconnecting = false
 		m.state = StateLogin
-		m.status = "Sessão desconectada: " + msg.Reason
+		m.status = "Sessão desconectada: " + msg.Reason + " (Ctrl+R para novo QR)"
 		m.qrAscii = ""
+
+	case whatsapp.MsgError:
+		m.reconnecting = false
+		if msg.Err != nil {
+			m.status = fmt.Sprintf("Erro WhatsApp: %v (Ctrl+R ou /reconnect)", msg.Err)
+		}
+
+	case MsgReconnectResult:
+		m.reconnecting = false
+		if msg.Err != nil {
+			m.status = fmt.Sprintf("Falha ao reconectar: %v (Ctrl+R para tentar novamente)", msg.Err)
+		} else if m.client != nil && m.client.IsConnected() {
+			m.status = "Conectado"
+		}
 
 	case whatsapp.MsgChatsLoaded:
 		m.chats = msg.Chats
@@ -480,6 +515,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		switch msg.String() {
 		case "ctrl+c":
 			return m, tea.Quit
+
+		case "ctrl+r":
+			return m, m.triggerReconnect()
 
 		case "ctrl+v":
 			if m.state == StateChat {
@@ -1545,6 +1583,10 @@ func (m *Model) handleInputSubmit(inputVal string) tea.Cmd {
 		return nil
 	}
 
+	if inputVal == "/reconnect" || inputVal == "/reconectar" || inputVal == "/connect" {
+		return m.triggerReconnect()
+	}
+
 	if inputVal == "/more" || inputVal == "/load" || inputVal == "/reload" || inputVal == "/sync" {
 		return m.triggerLoadOlderMessages()
 	}
@@ -1574,7 +1616,7 @@ func (m *Model) handleInputSubmit(inputVal string) tea.Cmd {
 	}
 
 	if inputVal == "/help" || inputVal == "/ajuda" || inputVal == "/?" {
-		m.status = "Comandos: Ctrl+F buscar | /r [N|r] [msg] | /cancel | /copy [N|r] | /to <núm> <msg> | /find <termo> | /archive | /unarchive | /name <novo nome> | /more (/reload) | /new <núm> | /clear"
+		m.status = "Comandos: Ctrl+R reconectar (/reconnect) | Ctrl+F buscar | /r [N|r] [msg] | /cancel | /copy [N|r] | /to <núm> <msg> | /find <termo> | /archive | /unarchive | /name <novo nome> | /more (/reload) | /new <núm> | /clear"
 		return nil
 	}
 
@@ -1782,6 +1824,28 @@ func clipboardPreview(text string, maxRunes int) string {
 		return string(runes[:maxRunes]) + "..."
 	}
 	return single
+}
+
+func (m *Model) triggerReconnect() tea.Cmd {
+	if m.reconnecting {
+		m.status = "Reconectando..."
+		return nil
+	}
+	fn := m.reconnectFn
+	if fn == nil && m.client != nil {
+		fn = m.client.Reconnect
+	}
+	if fn == nil {
+		m.status = "Cliente WhatsApp indisponível para reconectar"
+		return nil
+	}
+	m.reconnecting = true
+	m.status = "Reconectando..."
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		return MsgReconnectResult{Err: fn(ctx)}
+	}
 }
 
 func (m *Model) sendMessageCmd(targetJID types.JID, text string) tea.Cmd {

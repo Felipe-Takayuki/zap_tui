@@ -28,7 +28,7 @@ func RenderQRView(width, height int, qrAscii string, status string) string {
 	statusText := lipgloss.NewStyle().
 		Foreground(styles.ColorTextMuted).
 		MarginTop(1).
-		Render(status + "\n[Pressione Ctrl+C para cancelar]")
+		Render(status + "\n[Pressione Ctrl+R para reconectar/novo QR • Ctrl+C para sair]")
 
 	boxContent := lipgloss.JoinVertical(
 		lipgloss.Center,

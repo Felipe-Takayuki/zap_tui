@@ -155,6 +155,7 @@ go build -o zap_tui ./cmd/zap_tui
 | `Ctrl + V` / `Ctrl + Shift + V` | Cola texto da área de transferência preservando quebras de linha (foca automaticamente o campo de mensagem ou cola na busca se ela estiver ativa) |
 | `/` (na lista ou histórico) / `Ctrl + F` (global) | Abre a barra de busca interativa de contatos por nome na barra lateral |
 | `Esc` | Cancela o modo resposta quando ativo, limpa/fecha a busca ou retorna o foco diretamente para a lista de conversas |
+| `Ctrl + R` | Reconecta manualmente o WebSocket do WhatsApp (ou gera novo QR Code na tela de login) |
 | `Ctrl + C` | Encerramento seguro da aplicação (fecha conexão e sincroniza o SQLite) |
 
 ### Comandos de Texto (Slash Commands)
@@ -170,6 +171,7 @@ go build -o zap_tui ./cmd/zap_tui
 | `/r [N|r] [msg]` (ou `/reply`, `/responder`) | Responde citando a última mensagem (`/r`), a N-ésima mais recente (`/r 2`) ou a última recebida (`/r r`), opcionalmente já enviando `[msg]` | `/r Olá!` ou `/r 2 concordo` ou `/r r` |
 | `/cancel` ou `/cancelar` | Cancela o modo de resposta citada ativo | `/cancel` |
 | `/more`, `/load` ou `/reload` | Carrega mensagens anteriores do histórico local e, ao atingir o limite local, solicita automaticamente mensagens mais antigas ao celular via WhatsApp (`ON_DEMAND`) | `/more` ou `/reload` |
+| `/reconnect` ou `/reconectar` | Força a reconexão do WebSocket com os servidores do WhatsApp | `/reconnect` |
 | `/help` ou `/ajuda` | Exibe a lista rápida de comandos na barra de status | `/help` |
 | `/clear` | Limpa avisos e restabelece a mensagem de status da barra inferior | `/clear` |
 | `//<texto>` | Envia um texto que começa literalmente com barra | `//comando de bot` |
