@@ -46,11 +46,19 @@ type messageCluster struct {
 
 // RenderMessageHistory renderiza o histórico com layout e balões idênticos ao WhatsApp Web
 func RenderMessageHistory(messages []*db.Message, width int, isGroup bool) string {
+	rendered, _, _ := RenderMessageHistoryWithSelection(messages, width, isGroup, -1)
+	return rendered
+}
+
+// RenderMessageHistoryWithSelection renderiza o histórico destacando a mensagem selecionada
+// e retornando as linhas inicial e final (0-indexed) do balão selecionado.
+func RenderMessageHistoryWithSelection(messages []*db.Message, width int, isGroup bool, selectedIdx int) (string, int, int) {
 	if len(messages) == 0 {
-		return lipgloss.NewStyle().
+		empty := lipgloss.NewStyle().
 			Foreground(styles.ColorTextMuted).
 			Padding(2, 2).
 			Render("Nenhuma mensagem nesta conversa ainda.\nEnvie uma mensagem abaixo para começar a conversar!")
+		return empty, -1, -1
 	}
 
 	innerW := width - 2
@@ -58,7 +66,7 @@ func RenderMessageHistory(messages []*db.Message, width int, isGroup bool) strin
 		innerW = 20
 	}
 
-	// Largura máxima do balão (70% da viewport ou até 56 caracteres)
+	// Largura máxima do balão (72% da viewport ou até 56 caracteres)
 	maxBubbleWidth := innerW * 72 / 100
 	if maxBubbleWidth < 22 {
 		maxBubbleWidth = innerW - 2
@@ -117,6 +125,12 @@ func RenderMessageHistory(messages []*db.Message, width int, isGroup bool) strin
 	yesterdayStr := time.Now().AddDate(0, 0, -1).Format("2006-01-02")
 	var lastRenderedDate string
 
+	curLine := 0
+	msgIdx := 0
+	selStartLine := -1
+	selEndLine := -1
+	marker := styles.SelectedBubbleMarkerStyle.Render("▶")
+
 	// 2. Renderizar cada cluster e mensagem
 	for _, cluster := range clusters {
 		// Separador de Data estilo chip WhatsApp
@@ -137,48 +151,148 @@ func RenderMessageHistory(messages []*db.Message, width int, isGroup bool) strin
 			}
 
 			dateChip := styles.DateChipStyle.Render(displayDate)
-			sb.WriteString(lipgloss.PlaceHorizontal(innerW, lipgloss.Center, dateChip))
+			chipLine := lipgloss.PlaceHorizontal(innerW, lipgloss.Center, dateChip)
+			sb.WriteString(chipLine)
 			sb.WriteString("\n\n")
+			curLine += strings.Count(chipLine, "\n") + 2
 		}
 
 		// Renderizar cada mensagem do cluster
 		for i, msg := range cluster.messages {
 			isFirst := (i == 0)
 			isLast := (i == len(cluster.messages)-1)
+			isSelected := (msgIdx == selectedIdx)
 
-			bubble := renderSingleBubble(msg, cluster.isFromMe, isGroup, isFirst, maxBubbleWidth)
+			bubbleMaxW := maxBubbleWidth
+			if isSelected && bubbleMaxW > 16 {
+				bubbleMaxW -= 2
+			}
+
+			bubble := renderSingleBubble(msg, cluster.isFromMe, isGroup, isFirst, bubbleMaxW)
 			bWidth := lipgloss.Width(bubble)
+			lines := strings.Split(bubble, "\n")
+
+			if isSelected {
+				selStartLine = curLine
+				selEndLine = curLine + len(lines) - 1
+			}
 
 			if cluster.isFromMe {
 				pad := innerW - bWidth
-				if pad > 0 {
-					prefix := strings.Repeat(" ", pad)
-					lines := strings.Split(bubble, "\n")
-					for _, line := range lines {
-						sb.WriteString(prefix)
-						sb.WriteString(line)
-						sb.WriteByte('\n')
+				for li, line := range lines {
+					if isSelected && pad >= 2 {
+						if li == 0 {
+							sb.WriteString(strings.Repeat(" ", pad-2))
+							sb.WriteString(marker)
+							sb.WriteByte(' ')
+						} else {
+							sb.WriteString(strings.Repeat(" ", pad))
+						}
+					} else if pad > 0 {
+						sb.WriteString(strings.Repeat(" ", pad))
 					}
-				} else {
-					sb.WriteString(bubble)
+					sb.WriteString(line)
 					sb.WriteByte('\n')
 				}
 			} else {
-				lines := strings.Split(bubble, "\n")
-				for _, line := range lines {
+				for li, line := range lines {
+					if isSelected {
+						if li == 0 {
+							sb.WriteString(marker)
+							sb.WriteByte(' ')
+						} else {
+							sb.WriteString("  ")
+						}
+					}
 					sb.WriteString(line)
 					sb.WriteByte('\n')
 				}
 			}
 
+			curLine += len(lines)
+			msgIdx++
+
 			// Se for a última mensagem do turno, adiciona um espaço antes do próximo participante
 			if isLast {
 				sb.WriteByte('\n')
+				curLine++
 			}
 		}
 	}
 
-	return sb.String()
+	return sb.String(), selStartLine, selEndLine
+}
+
+func truncateWithEllipsis(s string, maxW int) string {
+	if maxW <= 0 {
+		return ""
+	}
+	if lipgloss.Width(s) <= maxW {
+		return s
+	}
+	runes := []rune(s)
+	if maxW == 1 {
+		return "…"
+	}
+	var b strings.Builder
+	curW := 0
+	for _, r := range runes {
+		rw := lipgloss.Width(string(r))
+		if curW+rw > maxW-1 {
+			break
+		}
+		b.WriteRune(r)
+		curW += rw
+	}
+	b.WriteRune('…')
+	return b.String()
+}
+
+func buildQuoteBlock(msg *db.Message, isFromMe bool, contentW int) (rawLines []struct {
+	text     string
+	isAuthor bool
+}, quoteBg lipgloss.Color) {
+	author := strings.TrimSpace(msg.ReplyToSender)
+	if author == "" {
+		author = "Mensagem"
+	}
+
+	quoteText := strings.ReplaceAll(msg.ReplyToText, "\r\n", " ")
+	quoteText = strings.ReplaceAll(quoteText, "\n", " ")
+	quoteText = strings.TrimSpace(quoteText)
+	if quoteText == "" {
+		quoteText = "[Mensagem citada]"
+	}
+
+	quoteTextW := contentW - 2
+	if quoteTextW < 8 {
+		quoteTextW = 8
+	}
+
+	author = truncateWithEllipsis(author, quoteTextW)
+	wrappedQuote := wrapText(quoteText, quoteTextW)
+	if len(wrappedQuote) > 2 {
+		line2 := truncateWithEllipsis(wrappedQuote[1]+" "+strings.Join(wrappedQuote[2:], " "), quoteTextW)
+		wrappedQuote = []string{wrappedQuote[0], line2}
+	}
+
+	quoteBg = styles.ColorRecvQuoteBg
+	if isFromMe {
+		quoteBg = styles.ColorSentQuoteBg
+	}
+
+	rawLines = append(rawLines, struct {
+		text     string
+		isAuthor bool
+	}{text: author, isAuthor: true})
+
+	for _, ql := range wrappedQuote {
+		rawLines = append(rawLines, struct {
+			text     string
+			isAuthor bool
+		}{text: ql, isAuthor: false})
+	}
+	return rawLines, quoteBg
 }
 
 func renderSingleBubble(msg *db.Message, isFromMe bool, isGroup bool, isFirstInCluster bool, maxBubbleWidth int) string {
@@ -218,6 +332,16 @@ func renderSingleBubble(msg *db.Message, isFromMe bool, isGroup bool, isFirstInC
 			Render(sender)
 	}
 
+	hasQuote := msg.ReplyToText != "" || msg.ReplyToID != ""
+	var quoteRaw []struct {
+		text     string
+		isAuthor bool
+	}
+	var quoteBg lipgloss.Color
+	if hasQuote {
+		quoteRaw, quoteBg = buildQuoteBlock(msg, isFromMe, contentW)
+	}
+
 	timeW := lipgloss.Width(timeMeta)
 
 	// Quebra o texto respeitando a largura máxima do balão
@@ -232,13 +356,8 @@ func renderSingleBubble(msg *db.Message, isFromMe bool, isGroup bool, isFirstInC
 		textLines = append(textLines, wrapped...)
 	}
 
-	var allLines []string
-	if senderHeader != "" {
-		allLines = append(allLines, senderHeader)
-	}
-
-	// Caso especial: mensagem curta de 1 linha sem cabeçalho -> coloca hora na mesma linha
-	if len(textLines) == 1 && senderHeader == "" {
+	// Caso especial: mensagem curta de 1 linha sem cabeçalho nem citação -> coloca hora na mesma linha
+	if len(textLines) == 1 && senderHeader == "" && !hasQuote {
 		line := textLines[0]
 		lineW := lipgloss.Width(line)
 		if lineW+2+timeW <= contentW {
@@ -250,14 +369,22 @@ func renderSingleBubble(msg *db.Message, isFromMe bool, isGroup bool, isFirstInC
 		}
 	}
 
-	// Multilinha ou com cabeçalho de grupo
-	allLines = append(allLines, textLines...)
-
-	// Determina a largura máxima necessária entre as linhas de conteúdo
+	// Determina a largura máxima necessária entre todas as linhas de conteúdo
 	maxLineW := timeW
-	for _, l := range allLines {
-		w := lipgloss.Width(l)
-		if w > maxLineW {
+	if senderHeader != "" {
+		if w := lipgloss.Width(senderHeader); w > maxLineW {
+			maxLineW = w
+		}
+	}
+	if hasQuote {
+		for _, qr := range quoteRaw {
+			if w := 2 + lipgloss.Width(qr.text); w > maxLineW {
+				maxLineW = w
+			}
+		}
+	}
+	for _, l := range textLines {
+		if w := lipgloss.Width(l); w > maxLineW {
 			maxLineW = w
 		}
 	}
@@ -265,19 +392,20 @@ func renderSingleBubble(msg *db.Message, isFromMe bool, isGroup bool, isFirstInC
 		maxLineW = contentW
 	}
 
-	// Tenta encaixar timeMeta no final da última linha
-	lastIdx := len(allLines) - 1
-	lastLine := allLines[lastIdx]
+	// Tenta encaixar timeMeta no final da última linha de texto
+	lastIdx := len(textLines) - 1
+	lastLine := textLines[lastIdx]
 	lastLineW := lipgloss.Width(lastLine)
+	extraTimeLine := ""
 
 	if lastLineW+2+timeW <= maxLineW {
 		pad := maxLineW - lastLineW - timeW
-		allLines[lastIdx] = lastLine + strings.Repeat(" ", pad) + timeMeta
+		textLines[lastIdx] = lastLine + strings.Repeat(" ", pad) + timeMeta
 	} else if lastLineW+2+timeW <= contentW {
 		// Pode expandir até contentW
 		newMax := lastLineW + 2 + timeW
 		pad := newMax - lastLineW - timeW
-		allLines[lastIdx] = lastLine + strings.Repeat(" ", pad) + timeMeta
+		textLines[lastIdx] = lastLine + strings.Repeat(" ", pad) + timeMeta
 		maxLineW = newMax
 	} else {
 		// Não cabe na mesma linha: adiciona uma linha exclusiva para o timestamp alinhado à direita
@@ -285,7 +413,40 @@ func renderSingleBubble(msg *db.Message, isFromMe bool, isGroup bool, isFirstInC
 		if pad < 0 {
 			pad = 0
 		}
-		allLines = append(allLines, strings.Repeat(" ", pad)+timeMeta)
+		extraTimeLine = strings.Repeat(" ", pad) + timeMeta
+	}
+
+	var allLines []string
+	if senderHeader != "" {
+		allLines = append(allLines, senderHeader)
+	}
+	if hasQuote {
+		barStyle := styles.QuoteBarStyle.Background(quoteBg)
+		authorStyle := styles.QuoteAuthorStyle.Background(quoteBg)
+		textStyle := styles.QuoteTextStyle.Background(quoteBg)
+		padStyle := lipgloss.NewStyle().Background(quoteBg)
+		bar := barStyle.Render("▎ ")
+		for _, qr := range quoteRaw {
+			curW := 2 + lipgloss.Width(qr.text)
+			pad := maxLineW - curW
+			if pad < 0 {
+				pad = 0
+			}
+			var body string
+			if qr.isAuthor {
+				body = authorStyle.Render(qr.text)
+			} else {
+				body = textStyle.Render(qr.text)
+			}
+			if pad > 0 {
+				body += padStyle.Render(strings.Repeat(" ", pad))
+			}
+			allLines = append(allLines, bar+body)
+		}
+	}
+	allLines = append(allLines, textLines...)
+	if extraTimeLine != "" {
+		allLines = append(allLines, extraTimeLine)
 	}
 
 	joined := strings.Join(allLines, "\n")

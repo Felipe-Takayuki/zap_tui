@@ -57,7 +57,10 @@ func (s *Store) migrate() error {
 		text TEXT NOT NULL,
 		timestamp DATETIME NOT NULL,
 		is_from_me BOOLEAN NOT NULL DEFAULT 0,
-		status TEXT NOT NULL DEFAULT 'SENT'
+		status TEXT NOT NULL DEFAULT 'SENT',
+		reply_to_id TEXT NOT NULL DEFAULT '',
+		reply_to_sender TEXT NOT NULL DEFAULT '',
+		reply_to_text TEXT NOT NULL DEFAULT ''
 	);
 	CREATE INDEX IF NOT EXISTS idx_messages_chat_ts ON local_messages(chat_jid, timestamp);
 	`
@@ -67,6 +70,11 @@ func (s *Store) migrate() error {
 
 	// Adiciona a coluna is_archived caso a tabela local_chats já existisse anteriormente sem ela
 	_, _ = s.db.Exec(`ALTER TABLE local_chats ADD COLUMN is_archived BOOLEAN NOT NULL DEFAULT 0`)
+
+	// Adiciona colunas de metadados de resposta citada caso local_messages já existisse sem elas
+	_, _ = s.db.Exec(`ALTER TABLE local_messages ADD COLUMN reply_to_id TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE local_messages ADD COLUMN reply_to_sender TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE local_messages ADD COLUMN reply_to_text TEXT NOT NULL DEFAULT ''`)
 
 	// Limpa contatos vazios fantasmas gerados em versões anteriores (sem mensagens e com timestamp zerado)
 	_, _ = s.db.Exec(`DELETE FROM local_chats WHERE (last_message IS NULL OR last_message = '') AND (last_message_time <= '1971-01-01' OR last_message_time LIKE '0001-01-01%')`)
@@ -659,10 +667,21 @@ func (s *Store) SaveMessage(msg *Message) error {
 	chatJID := s.canonicalizeJIDUnlocked(msg.ChatJID)
 	senderJID := s.canonicalizeJIDUnlocked(msg.SenderJID)
 	query := `
-	INSERT OR REPLACE INTO local_messages (id, chat_jid, sender_jid, sender_name, text, timestamp, is_from_me, status)
-	VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	INSERT INTO local_messages (id, chat_jid, sender_jid, sender_name, text, timestamp, is_from_me, status, reply_to_id, reply_to_sender, reply_to_text)
+	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	ON CONFLICT(id) DO UPDATE SET
+		chat_jid = excluded.chat_jid,
+		sender_jid = excluded.sender_jid,
+		sender_name = excluded.sender_name,
+		text = excluded.text,
+		timestamp = excluded.timestamp,
+		is_from_me = excluded.is_from_me,
+		status = excluded.status,
+		reply_to_id = CASE WHEN excluded.reply_to_id != '' THEN excluded.reply_to_id ELSE local_messages.reply_to_id END,
+		reply_to_sender = CASE WHEN excluded.reply_to_sender != '' THEN excluded.reply_to_sender ELSE local_messages.reply_to_sender END,
+		reply_to_text = CASE WHEN excluded.reply_to_text != '' THEN excluded.reply_to_text ELSE local_messages.reply_to_text END
 	`
-	_, err := s.db.Exec(query, msg.ID, chatJID, senderJID, msg.SenderName, msg.Text, msg.Timestamp, msg.IsFromMe, msg.Status)
+	_, err := s.db.Exec(query, msg.ID, chatJID, senderJID, msg.SenderName, msg.Text, msg.Timestamp, msg.IsFromMe, msg.Status, msg.ReplyToID, msg.ReplyToSender, msg.ReplyToText)
 	return err
 }
 
@@ -681,8 +700,19 @@ func (s *Store) SaveMessagesBatch(msgs []*Message) error {
 	defer func() { _ = tx.Rollback() }()
 
 	stmt, err := tx.Prepare(`
-	INSERT OR REPLACE INTO local_messages (id, chat_jid, sender_jid, sender_name, text, timestamp, is_from_me, status)
-	VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	INSERT INTO local_messages (id, chat_jid, sender_jid, sender_name, text, timestamp, is_from_me, status, reply_to_id, reply_to_sender, reply_to_text)
+	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	ON CONFLICT(id) DO UPDATE SET
+		chat_jid = excluded.chat_jid,
+		sender_jid = excluded.sender_jid,
+		sender_name = excluded.sender_name,
+		text = excluded.text,
+		timestamp = excluded.timestamp,
+		is_from_me = excluded.is_from_me,
+		status = excluded.status,
+		reply_to_id = CASE WHEN excluded.reply_to_id != '' THEN excluded.reply_to_id ELSE local_messages.reply_to_id END,
+		reply_to_sender = CASE WHEN excluded.reply_to_sender != '' THEN excluded.reply_to_sender ELSE local_messages.reply_to_sender END,
+		reply_to_text = CASE WHEN excluded.reply_to_text != '' THEN excluded.reply_to_text ELSE local_messages.reply_to_text END
 	`)
 	if err != nil {
 		return err
@@ -695,7 +725,7 @@ func (s *Store) SaveMessagesBatch(msgs []*Message) error {
 		}
 		chatJID := s.canonicalizeJIDUnlocked(msg.ChatJID)
 		senderJID := s.canonicalizeJIDUnlocked(msg.SenderJID)
-		if _, err := stmt.Exec(msg.ID, chatJID, senderJID, msg.SenderName, msg.Text, msg.Timestamp, msg.IsFromMe, msg.Status); err != nil {
+		if _, err := stmt.Exec(msg.ID, chatJID, senderJID, msg.SenderName, msg.Text, msg.Timestamp, msg.IsFromMe, msg.Status, msg.ReplyToID, msg.ReplyToSender, msg.ReplyToText); err != nil {
 			return err
 		}
 	}
@@ -710,9 +740,11 @@ func (s *Store) GetMessages(chatJID string, limit int) ([]*Message, error) {
 
 	chatJID = s.canonicalizeJIDUnlocked(chatJID)
 	query := `
-	SELECT id, chat_jid, sender_jid, COALESCE(sender_name, ''), text, timestamp, is_from_me, status
+	SELECT id, chat_jid, sender_jid, COALESCE(sender_name, ''), text, timestamp, is_from_me, status,
+		COALESCE(reply_to_id, ''), COALESCE(reply_to_sender, ''), COALESCE(reply_to_text, '')
 	FROM (
-		SELECT id, chat_jid, sender_jid, sender_name, text, timestamp, is_from_me, status
+		SELECT id, chat_jid, sender_jid, sender_name, text, timestamp, is_from_me, status,
+			reply_to_id, reply_to_sender, reply_to_text
 		FROM local_messages
 		WHERE chat_jid = ?
 		ORDER BY timestamp DESC
@@ -729,7 +761,7 @@ func (s *Store) GetMessages(chatJID string, limit int) ([]*Message, error) {
 	var messages []*Message
 	for rows.Next() {
 		var m Message
-		if err := rows.Scan(&m.ID, &m.ChatJID, &m.SenderJID, &m.SenderName, &m.Text, &m.Timestamp, &m.IsFromMe, &m.Status); err != nil {
+		if err := rows.Scan(&m.ID, &m.ChatJID, &m.SenderJID, &m.SenderName, &m.Text, &m.Timestamp, &m.IsFromMe, &m.Status, &m.ReplyToID, &m.ReplyToSender, &m.ReplyToText); err != nil {
 			return nil, err
 		}
 		messages = append(messages, &m)
@@ -745,13 +777,34 @@ func (s *Store) GetOldestMessage(chatJID string) (*Message, error) {
 	chatJID = s.canonicalizeJIDUnlocked(chatJID)
 	var m Message
 	query := `
-	SELECT id, chat_jid, sender_jid, COALESCE(sender_name, ''), text, timestamp, is_from_me, status
+	SELECT id, chat_jid, sender_jid, COALESCE(sender_name, ''), text, timestamp, is_from_me, status,
+		COALESCE(reply_to_id, ''), COALESCE(reply_to_sender, ''), COALESCE(reply_to_text, '')
 	FROM local_messages
 	WHERE chat_jid = ?
 	ORDER BY timestamp ASC
 	LIMIT 1
 	`
-	err := s.db.QueryRow(query, chatJID).Scan(&m.ID, &m.ChatJID, &m.SenderJID, &m.SenderName, &m.Text, &m.Timestamp, &m.IsFromMe, &m.Status)
+	err := s.db.QueryRow(query, chatJID).Scan(&m.ID, &m.ChatJID, &m.SenderJID, &m.SenderName, &m.Text, &m.Timestamp, &m.IsFromMe, &m.Status, &m.ReplyToID, &m.ReplyToSender, &m.ReplyToText)
+	if err != nil {
+		return nil, err
+	}
+	return &m, nil
+}
+
+// GetMessageByID recupera uma mensagem específica pelo ID
+func (s *Store) GetMessageByID(msgID string) (*Message, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	var m Message
+	query := `
+	SELECT id, chat_jid, sender_jid, COALESCE(sender_name, ''), text, timestamp, is_from_me, status,
+		COALESCE(reply_to_id, ''), COALESCE(reply_to_sender, ''), COALESCE(reply_to_text, '')
+	FROM local_messages
+	WHERE id = ?
+	LIMIT 1
+	`
+	err := s.db.QueryRow(query, msgID).Scan(&m.ID, &m.ChatJID, &m.SenderJID, &m.SenderName, &m.Text, &m.Timestamp, &m.IsFromMe, &m.Status, &m.ReplyToID, &m.ReplyToSender, &m.ReplyToText)
 	if err != nil {
 		return nil, err
 	}

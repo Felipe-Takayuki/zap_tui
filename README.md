@@ -119,6 +119,11 @@ go build -o zap_tui ./cmd/zap_tui
   - Filtragem em tempo real na barra lateral com `/` ou `Ctrl + F`, ignorando maiúsculas e acentos, pesquisando tanto conversas existentes quanto toda a agenda sincronizada do WhatsApp e grupos.
 - **📋 Cópia e Colagem de Mensagens (Multilinha)**:
   - Seleção nativa com o mouse liberada no terminal, comando `/copy [N|r]` para copiar o texto limpo de mensagens para a área de transferência (Wayland/X11/macOS/Windows/OSC52), e colagem via `Ctrl + V` ou `Ctrl + Shift + V` preservando múltiplas linhas.
+- **↩️ Respostas Citadas (Quoted Replies)**:
+  - Seleção visual de balões no histórico (`Tab` → `↑`/`↓` → `Enter`) para responder diretamente a qualquer mensagem.
+  - Banner `"Respondendo a..."` exibido acima do campo de texto enquanto o modo de resposta estiver ativo.
+  - Comando rápido `/r [N|r] [msg]` para responder sem sair do campo de mensagem.
+  - Exibição de citações estilo WhatsApp Web tanto em mensagens enviadas quanto recebidas.
 - **💬 Visual Idêntico ao WhatsApp Web**:
   - Balões de conversa compactos e dimensionados dinamicamente ao redor do texto.
   - Mensagens enviadas em verde escuro (`#005C4B`) à direita e mensagens recebidas em ardósia escuro (`#202C33`) à esquerda.
@@ -145,11 +150,11 @@ go build -o zap_tui ./cmd/zap_tui
 | `1`, `2`, `3`, `4` | Pula diretamente para a aba **1: Contatos**, **2: Grupos**, **3: Todos** ou **4: Arquivados** |
 | `↑` / `↓` ou `k` / `j` | Navega entre as conversas (na lista) ou rola o histórico (nas mensagens; ao atingir o topo, recarrega mensagens anteriores) |
 | `r` | No histórico de mensagens: recarrega mensagens anteriores (do SQLite local e sob demanda do celular) |
-| `Enter` | Na lista: abre a conversa selecionada. No campo de texto: envia a mensagem ou comando |
+| `Enter` | Na lista: abre a conversa selecionada. No histórico (`FocusMessages`): `↑`/`↓` destaca mensagens e `Enter` inicia uma resposta citada. No campo de texto: envia a mensagem ou comando |
 | `Alt + Enter` ou `Ctrl + J` | Insere uma quebra de linha manual no campo de mensagem |
 | `Ctrl + V` / `Ctrl + Shift + V` | Cola texto da área de transferência preservando quebras de linha (foca automaticamente o campo de mensagem ou cola na busca se ela estiver ativa) |
 | `/` (na lista ou histórico) / `Ctrl + F` (global) | Abre a barra de busca interativa de contatos por nome na barra lateral |
-| `Esc` | Limpa/fecha a busca ou retorna o foco diretamente para a lista de conversas |
+| `Esc` | Cancela o modo resposta quando ativo, limpa/fecha a busca ou retorna o foco diretamente para a lista de conversas |
 | `Ctrl + C` | Encerramento seguro da aplicação (fecha conexão e sincroniza o SQLite) |
 
 ### Comandos de Texto (Slash Commands)
@@ -162,6 +167,8 @@ go build -o zap_tui ./cmd/zap_tui
 | `/new <número> [nome]` | Inicia ou abre uma conversa com o número informado | `/new 5511988887777 Maria` |
 | `/name <novo nome>` | Define um apelido/nome personalizado para a conversa ativa | `/name Paul Fatec` |
 | `/copy [N|r]` ou `/cp [N|r]` | Copia o texto limpo da última mensagem (`/copy`), da N-ésima mais recente (`/copy 2`) ou da última recebida (`/copy r`) | `/copy` ou `/copy 2` ou `/copy r` |
+| `/r [N|r] [msg]` (ou `/reply`, `/responder`) | Responde citando a última mensagem (`/r`), a N-ésima mais recente (`/r 2`) ou a última recebida (`/r r`), opcionalmente já enviando `[msg]` | `/r Olá!` ou `/r 2 concordo` ou `/r r` |
+| `/cancel` ou `/cancelar` | Cancela o modo de resposta citada ativo | `/cancel` |
 | `/more`, `/load` ou `/reload` | Carrega mensagens anteriores do histórico local e, ao atingir o limite local, solicita automaticamente mensagens mais antigas ao celular via WhatsApp (`ON_DEMAND`) | `/more` ou `/reload` |
 | `/help` ou `/ajuda` | Exibe a lista rápida de comandos na barra de status | `/help` |
 | `/clear` | Limpa avisos e restabelece a mensagem de status da barra inferior | `/clear` |

@@ -150,3 +150,128 @@ func TestRenderChatList(t *testing.T) {
 		t.Errorf("esperava contato Alice na lista, obteve: %s", out)
 	}
 }
+
+func TestRenderMessageHistory_QuotedMessages(t *testing.T) {
+	now := time.Now()
+	msgs := []*db.Message{
+		{
+			ID:            "1",
+			ChatJID:       "alice@s.whatsapp.net",
+			SenderJID:     "alice@s.whatsapp.net",
+			SenderName:    "Alice",
+			Text:          "Faz sentido sim!",
+			Timestamp:     now.Add(-2 * time.Minute),
+			IsFromMe:      false,
+			ReplyToID:     "0",
+			ReplyToSender: "Você",
+			ReplyToText:   "Vamos almoçar às 12h hoje?",
+		},
+		{
+			ID:            "2",
+			ChatJID:       "alice@s.whatsapp.net",
+			SenderJID:     "me",
+			SenderName:    "Você",
+			Text:          "Fechado!",
+			Timestamp:     now.Add(-1 * time.Minute),
+			IsFromMe:      true,
+			Status:        "READ",
+			ReplyToID:     "1",
+			ReplyToSender: "Alice",
+			ReplyToText:   "Faz sentido sim!",
+		},
+		{
+			ID:        "3",
+			ChatJID:   "alice@s.whatsapp.net",
+			SenderJID: "me",
+			Text:      "Respondendo mensagem sem texto",
+			Timestamp: now,
+			IsFromMe:  true,
+			Status:    "SENT",
+			ReplyToID: "orig-empty",
+		},
+	}
+
+	rendered := RenderMessageHistory(msgs, 80, false)
+
+	if strings.Count(rendered, "▎") < 3 {
+		t.Errorf("esperava ao menos 3 ocorrências da barra de citação '▎', obteve:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "Você") || !strings.Contains(rendered, "Vamos almoçar às 12h hoje?") {
+		t.Errorf("esperava autor e texto da citação no balão recebido, obteve:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "Alice") || !strings.Contains(rendered, "Faz sentido sim!") {
+		t.Errorf("esperava autor e texto da citação no balão enviado, obteve:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "Mensagem") || !strings.Contains(rendered, "[Mensagem citada]") {
+		t.Errorf("esperava fallback 'Mensagem' e '[Mensagem citada]' para citação sem autor/texto, obteve:\n%s", rendered)
+	}
+}
+
+func TestRenderMessageHistoryWithSelection(t *testing.T) {
+	now := time.Now()
+	msgs := []*db.Message{
+		{
+			ID:         "1",
+			ChatJID:    "alice@s.whatsapp.net",
+			SenderJID:  "alice@s.whatsapp.net",
+			SenderName: "Alice",
+			Text:       "Primeira mensagem",
+			Timestamp:  now.Add(-3 * time.Minute),
+			IsFromMe:   false,
+		},
+		{
+			ID:         "2",
+			ChatJID:    "alice@s.whatsapp.net",
+			SenderJID:  "me",
+			SenderName: "Você",
+			Text:       "Segunda mensagem",
+			Timestamp:  now.Add(-2 * time.Minute),
+			IsFromMe:   true,
+			Status:     "DELIVERED",
+		},
+		{
+			ID:         "3",
+			ChatJID:    "alice@s.whatsapp.net",
+			SenderJID:  "alice@s.whatsapp.net",
+			SenderName: "Alice",
+			Text:       "Última mensagem",
+			Timestamp:  now.Add(-1 * time.Minute),
+			IsFromMe:   false,
+		},
+	}
+
+	noneOut, noneStart, noneEnd := RenderMessageHistoryWithSelection(msgs, 80, false, -1)
+	if noneStart != -1 || noneEnd != -1 {
+		t.Errorf("esperava (-1, -1) para selectedIdx=-1, obteve (%d, %d)", noneStart, noneEnd)
+	}
+	if strings.Contains(noneOut, "▶") {
+		t.Errorf("não esperava marcador '▶' sem seleção")
+	}
+
+	firstOut, firstStart, firstEnd := RenderMessageHistoryWithSelection(msgs, 80, false, 0)
+	if firstStart < 0 || firstEnd < firstStart {
+		t.Errorf("intervalo inválido para primeira mensagem: (%d, %d)", firstStart, firstEnd)
+	}
+	if !strings.Contains(firstOut, "▶") {
+		t.Errorf("esperava marcador '▶' ao selecionar primeira mensagem")
+	}
+
+	sentOut, sentStart, sentEnd := RenderMessageHistoryWithSelection(msgs, 80, false, 1)
+	if sentStart < 0 || sentEnd < sentStart {
+		t.Errorf("intervalo inválido para mensagem enviada: (%d, %d)", sentStart, sentEnd)
+	}
+	if !strings.Contains(sentOut, "▶") {
+		t.Errorf("esperava marcador '▶' ao selecionar mensagem enviada")
+	}
+
+	lastOut, lastStart, lastEnd := RenderMessageHistoryWithSelection(msgs, 80, false, len(msgs)-1)
+	if lastStart < 0 || lastEnd < lastStart {
+		t.Errorf("intervalo inválido para última mensagem: (%d, %d)", lastStart, lastEnd)
+	}
+	if !strings.Contains(lastOut, "▶") {
+		t.Errorf("esperava marcador '▶' ao selecionar última mensagem")
+	}
+	if lastStart <= firstStart {
+		t.Errorf("esperava selStartLine da última mensagem (%d) > primeira (%d)", lastStart, firstStart)
+	}
+}

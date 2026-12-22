@@ -733,3 +733,142 @@ func TestStore_GetOldestMessage(t *testing.T) {
 		t.Errorf("mensagem mais antiga inesperada: %+v", oldest)
 	}
 }
+
+func TestStore_ReplyMetadataAndGetMessageByID(t *testing.T) {
+	tempDB := "test_reply_metadata.sqlite"
+	defer os.Remove(tempDB)
+	defer os.Remove(tempDB + "-wal")
+	defer os.Remove(tempDB + "-shm")
+
+	store, err := NewStore(tempDB)
+	if err != nil {
+		t.Fatalf("falha ao criar banco de teste: %v", err)
+	}
+	defer store.Close()
+
+	chatJID := "5511999998888@s.whatsapp.net"
+	now := time.Now().Truncate(time.Second)
+
+	// SaveMessage com metadados de resposta (também será a mensagem mais antiga)
+	msg1 := &Message{
+		ID:            "MSG-REPLY-1",
+		ChatJID:       chatJID,
+		SenderJID:     chatJID,
+		SenderName:    "Alice",
+		Text:          "Respondendo via SaveMessage",
+		Timestamp:     now.Add(-2 * time.Minute),
+		IsFromMe:      false,
+		Status:        "DELIVERED",
+		ReplyToID:     "ORIG-1",
+		ReplyToSender: "Bob",
+		ReplyToText:   "Mensagem original 1",
+	}
+	if err := store.SaveMessage(msg1); err != nil {
+		t.Fatalf("SaveMessage falhou: %v", err)
+	}
+
+	// SaveMessagesBatch com metadados de resposta
+	batch := []*Message{
+		{
+			ID:            "MSG-REPLY-2",
+			ChatJID:       chatJID,
+			SenderJID:     "eu@s.whatsapp.net",
+			SenderName:    "Você",
+			Text:          "Respondendo via Batch",
+			Timestamp:     now.Add(-1 * time.Minute),
+			IsFromMe:      true,
+			Status:        "SENT",
+			ReplyToID:     "MSG-REPLY-1",
+			ReplyToSender: "Alice",
+			ReplyToText:   "Respondendo via SaveMessage",
+		},
+	}
+	if err := store.SaveMessagesBatch(batch); err != nil {
+		t.Fatalf("SaveMessagesBatch falhou: %v", err)
+	}
+
+	// GetMessages recupera os campos de resposta
+	msgs, err := store.GetMessages(chatJID, 10)
+	if err != nil {
+		t.Fatalf("GetMessages falhou: %v", err)
+	}
+	if len(msgs) != 2 {
+		t.Fatalf("esperado 2 mensagens, obtido %d", len(msgs))
+	}
+	if msgs[0].ReplyToID != "ORIG-1" || msgs[0].ReplyToSender != "Bob" || msgs[0].ReplyToText != "Mensagem original 1" {
+		t.Errorf("GetMessages[0] perdeu metadados de resposta: %+v", msgs[0])
+	}
+	if msgs[1].ReplyToID != "MSG-REPLY-1" || msgs[1].ReplyToSender != "Alice" || msgs[1].ReplyToText != "Respondendo via SaveMessage" {
+		t.Errorf("GetMessages[1] perdeu metadados de resposta: %+v", msgs[1])
+	}
+
+	// GetOldestMessage recupera os campos de resposta
+	oldest, err := store.GetOldestMessage(chatJID)
+	if err != nil {
+		t.Fatalf("GetOldestMessage falhou: %v", err)
+	}
+	if oldest.ID != "MSG-REPLY-1" || oldest.ReplyToID != "ORIG-1" || oldest.ReplyToSender != "Bob" || oldest.ReplyToText != "Mensagem original 1" {
+		t.Errorf("GetOldestMessage perdeu metadados de resposta: %+v", oldest)
+	}
+
+	// GetMessageByID recupera os campos de resposta
+	byID, err := store.GetMessageByID("MSG-REPLY-2")
+	if err != nil {
+		t.Fatalf("GetMessageByID falhou: %v", err)
+	}
+	if byID.ID != "MSG-REPLY-2" || byID.ReplyToID != "MSG-REPLY-1" || byID.ReplyToSender != "Alice" || byID.ReplyToText != "Respondendo via SaveMessage" {
+		t.Errorf("GetMessageByID retornou metadados inesperados: %+v", byID)
+	}
+
+	// Re-gravação via SaveMessage sem ReplyTo* deve preservar metadados existentes e atualizar demais campos
+	updated1 := &Message{
+		ID:         "MSG-REPLY-1",
+		ChatJID:    chatJID,
+		SenderJID:  chatJID,
+		SenderName: "Alice",
+		Text:       "Texto atualizado",
+		Timestamp:  msg1.Timestamp,
+		IsFromMe:   false,
+		Status:     "READ",
+	}
+	if err := store.SaveMessage(updated1); err != nil {
+		t.Fatalf("SaveMessage (update) falhou: %v", err)
+	}
+	got1, err := store.GetMessageByID("MSG-REPLY-1")
+	if err != nil {
+		t.Fatalf("GetMessageByID após update falhou: %v", err)
+	}
+	if got1.Text != "Texto atualizado" || got1.Status != "READ" {
+		t.Errorf("demais campos não foram atualizados: %+v", got1)
+	}
+	if got1.ReplyToID != "ORIG-1" || got1.ReplyToSender != "Bob" || got1.ReplyToText != "Mensagem original 1" {
+		t.Errorf("SaveMessage sem ReplyTo* não preservou metadados: %+v", got1)
+	}
+
+	// Re-gravação via SaveMessagesBatch sem ReplyTo* deve preservar metadados existentes e atualizar demais campos
+	updated2 := []*Message{
+		{
+			ID:         "MSG-REPLY-2",
+			ChatJID:    chatJID,
+			SenderJID:  "eu@s.whatsapp.net",
+			SenderName: "Você",
+			Text:       "Batch atualizado",
+			Timestamp:  batch[0].Timestamp,
+			IsFromMe:   true,
+			Status:     "READ",
+		},
+	}
+	if err := store.SaveMessagesBatch(updated2); err != nil {
+		t.Fatalf("SaveMessagesBatch (update) falhou: %v", err)
+	}
+	got2, err := store.GetMessageByID("MSG-REPLY-2")
+	if err != nil {
+		t.Fatalf("GetMessageByID após batch update falhou: %v", err)
+	}
+	if got2.Text != "Batch atualizado" || got2.Status != "READ" {
+		t.Errorf("demais campos do batch não foram atualizados: %+v", got2)
+	}
+	if got2.ReplyToID != "MSG-REPLY-1" || got2.ReplyToSender != "Alice" || got2.ReplyToText != "Respondendo via SaveMessage" {
+		t.Errorf("SaveMessagesBatch sem ReplyTo* não preservou metadados: %+v", got2)
+	}
+}

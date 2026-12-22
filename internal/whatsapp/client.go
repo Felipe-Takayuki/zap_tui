@@ -401,15 +401,20 @@ func (c *Client) handleHistorySync(sync *waHistorySync.HistorySync) {
 				senderName = "Você"
 			}
 
+			replyID, replySender, replyText := c.extractReplyMetadata(evtMsg.Message)
+
 			msgsBatch = append(msgsBatch, &db.Message{
-				ID:         evtMsg.Info.ID,
-				ChatJID:    chatJID.String(),
-				SenderJID:  evtMsg.Info.Sender.String(),
-				SenderName: senderName,
-				Text:       text,
-				Timestamp:  ts,
-				IsFromMe:   evtMsg.Info.IsFromMe,
-				Status:     "DELIVERED",
+				ID:            evtMsg.Info.ID,
+				ChatJID:       chatJID.String(),
+				SenderJID:     evtMsg.Info.Sender.String(),
+				SenderName:    senderName,
+				Text:          text,
+				Timestamp:     ts,
+				IsFromMe:      evtMsg.Info.IsFromMe,
+				Status:        "DELIVERED",
+				ReplyToID:     replyID,
+				ReplyToSender: replySender,
+				ReplyToText:   replyText,
 			})
 			syncedChats[c.store.CanonicalizeJID(chatJID.String())] = struct{}{}
 		}
@@ -491,15 +496,20 @@ func (c *Client) handleIncomingMessage(evt *events.Message) {
 	isCurrentChat := (c.activeChatJID == chatJID || c.store.CanonicalizeJID(c.activeChatJID) == chatJID)
 	c.mu.RUnlock()
 
+	replyID, replySender, replyText := c.extractReplyMetadata(evt.Message)
+
 	msg := &db.Message{
-		ID:         evt.Info.ID,
-		ChatJID:    chatJID,
-		SenderJID:  senderJID,
-		SenderName: senderName,
-		Text:       text,
-		Timestamp:  evt.Info.Timestamp,
-		IsFromMe:   evt.Info.IsFromMe,
-		Status:     "DELIVERED",
+		ID:            evt.Info.ID,
+		ChatJID:       chatJID,
+		SenderJID:     senderJID,
+		SenderName:    senderName,
+		Text:          text,
+		Timestamp:     evt.Info.Timestamp,
+		IsFromMe:      evt.Info.IsFromMe,
+		Status:        "DELIVERED",
+		ReplyToID:     replyID,
+		ReplyToSender: replySender,
+		ReplyToText:   replyText,
 	}
 
 	_ = c.store.SaveMessage(msg)
@@ -508,14 +518,59 @@ func (c *Client) handleIncomingMessage(evt *events.Message) {
 	c.dispatch(MsgNewMessage{Message: msg})
 }
 
+// BuildOutgoingWhatsAppMessage constrói o payload waE2E.Message para envio normal ou resposta citada.
+func BuildOutgoingWhatsAppMessage(text string, to types.JID, myID *types.JID, replyTo *db.Message) *waE2E.Message {
+	if replyTo == nil || strings.TrimSpace(replyTo.ID) == "" {
+		return &waE2E.Message{
+			Conversation: proto.String(text),
+		}
+	}
+
+	participantJID := ""
+	if replyTo.IsFromMe {
+		if myID != nil && !myID.IsEmpty() {
+			participantJID = myID.ToNonAD().String()
+		}
+	} else {
+		if replyTo.SenderJID != "" {
+			if parsed, err := types.ParseJID(replyTo.SenderJID); err == nil && parsed.Server != types.GroupServer {
+				participantJID = parsed.ToNonAD().String()
+			}
+		}
+		if participantJID == "" && to.Server != types.GroupServer {
+			participantJID = to.ToNonAD().String()
+		}
+	}
+
+	ctxInfo := &waE2E.ContextInfo{
+		StanzaID: proto.String(replyTo.ID),
+		QuotedMessage: &waE2E.Message{
+			Conversation: proto.String(replyTo.Text),
+		},
+	}
+	if participantJID != "" {
+		ctxInfo.Participant = proto.String(participantJID)
+	}
+
+	return &waE2E.Message{
+		ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+			Text:        proto.String(text),
+			ContextInfo: ctxInfo,
+		},
+	}
+}
+
 // SendMessage envia uma mensagem de texto pelo whatsmeow e salva no banco local
 func (c *Client) SendMessage(to types.JID, text string) (*db.Message, error) {
+	return c.SendReply(to, text, nil)
+}
+
+// SendReply envia uma mensagem de texto (opcionalmente citando replyTo) pelo whatsmeow e salva no banco local
+func (c *Client) SendReply(to types.JID, text string, replyTo *db.Message) (*db.Message, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	waMsg := &waE2E.Message{
-		Conversation: proto.String(text),
-	}
+	waMsg := BuildOutgoingWhatsAppMessage(text, to, c.cli.Store.ID, replyTo)
 
 	resp, err := c.cli.SendMessage(ctx, to, waMsg)
 	if err != nil {
@@ -527,15 +582,35 @@ func (c *Client) SendMessage(to types.JID, text string) (*db.Message, error) {
 		myJID = c.cli.Store.ID.String()
 	}
 
+	var replyToID, replyToSender, replyToText string
+	if replyTo != nil && strings.TrimSpace(replyTo.ID) != "" {
+		replyToID = replyTo.ID
+		replyToText = replyTo.Text
+		if replyTo.IsFromMe {
+			replyToSender = "Você"
+		} else if replyTo.SenderName != "" {
+			replyToSender = replyTo.SenderName
+		} else if replyTo.SenderJID != "" {
+			if parsed, parseErr := types.ParseJID(replyTo.SenderJID); parseErr == nil {
+				replyToSender = c.ResolveContactName(parsed)
+			}
+		} else if to.Server != types.GroupServer {
+			replyToSender = c.ResolveContactName(to)
+		}
+	}
+
 	msg := &db.Message{
-		ID:         resp.ID,
-		ChatJID:    to.String(),
-		SenderJID:  myJID,
-		SenderName: "Você",
-		Text:       text,
-		Timestamp:  resp.Timestamp,
-		IsFromMe:   true,
-		Status:     "SENT",
+		ID:            resp.ID,
+		ChatJID:       to.String(),
+		SenderJID:     myJID,
+		SenderName:    "Você",
+		Text:          text,
+		Timestamp:     resp.Timestamp,
+		IsFromMe:      true,
+		Status:        "SENT",
+		ReplyToID:     replyToID,
+		ReplyToSender: replyToSender,
+		ReplyToText:   replyToText,
 	}
 
 	_ = c.store.SaveMessage(msg)
@@ -584,6 +659,89 @@ func ParseTargetJID(input string) (types.JID, error) {
 	}
 
 	return types.NewJID(cleaned, types.DefaultUserServer), nil
+}
+
+func getContextInfo(msg *waE2E.Message) *waE2E.ContextInfo {
+	if msg == nil {
+		return nil
+	}
+	if ext := msg.GetExtendedTextMessage(); ext != nil && ext.GetContextInfo() != nil {
+		return ext.GetContextInfo()
+	}
+	if img := msg.GetImageMessage(); img != nil && img.GetContextInfo() != nil {
+		return img.GetContextInfo()
+	}
+	if vid := msg.GetVideoMessage(); vid != nil && vid.GetContextInfo() != nil {
+		return vid.GetContextInfo()
+	}
+	if doc := msg.GetDocumentMessage(); doc != nil && doc.GetContextInfo() != nil {
+		return doc.GetContextInfo()
+	}
+	if aud := msg.GetAudioMessage(); aud != nil && aud.GetContextInfo() != nil {
+		return aud.GetContextInfo()
+	}
+	if stk := msg.GetStickerMessage(); stk != nil && stk.GetContextInfo() != nil {
+		return stk.GetContextInfo()
+	}
+	if loc := msg.GetLocationMessage(); loc != nil && loc.GetContextInfo() != nil {
+		return loc.GetContextInfo()
+	}
+	if contact := msg.GetContactMessage(); contact != nil && contact.GetContextInfo() != nil {
+		return contact.GetContextInfo()
+	}
+	return nil
+}
+
+func (c *Client) extractReplyMetadata(msg *waE2E.Message) (replyID, replySender, replyText string) {
+	ci := getContextInfo(msg)
+	if ci == nil || ci.GetStanzaID() == "" {
+		return "", "", ""
+	}
+
+	replyID = ci.GetStanzaID()
+	replyText = extractText(ci.GetQuotedMessage())
+
+	if participant := ci.GetParticipant(); participant != "" {
+		if p, err := types.ParseJID(participant); err == nil {
+			pNonAD := p.ToNonAD()
+			pBare := pNonAD.String()
+			if c.store != nil {
+				pBare = c.store.CanonicalizeJID(pBare)
+			}
+
+			myBareJID := ""
+			if c.cli != nil && c.cli.Store != nil && c.cli.Store.ID != nil {
+				myBareJID = c.cli.Store.ID.ToNonAD().String()
+			}
+
+			if myBareJID != "" && pBare == myBareJID {
+				replySender = "Você"
+			} else {
+				replySender = c.ResolveContactName(pNonAD)
+			}
+		}
+	}
+
+	if (replyText == "" || replySender == "") && c.store != nil {
+		if orig, err := c.store.GetMessageByID(replyID); err == nil && orig != nil {
+			if replyText == "" {
+				replyText = orig.Text
+			}
+			if replySender == "" {
+				if orig.IsFromMe {
+					replySender = "Você"
+				} else {
+					replySender = orig.SenderName
+				}
+			}
+		}
+	}
+
+	if replyText == "" {
+		replyText = "[Mensagem citada]"
+	}
+
+	return replyID, replySender, replyText
 }
 
 func extractText(msg *waE2E.Message) string {

@@ -9,6 +9,8 @@ var (
 	ColorDarkTeal      = lipgloss.Color("#075E54")
 	ColorSentBubble    = lipgloss.Color("#005C4B")
 	ColorRecvBubble    = lipgloss.Color("#202C33")
+	ColorSentQuoteBg   = lipgloss.Color("#025144")
+	ColorRecvQuoteBg   = lipgloss.Color("#182229")
 	ColorTextPrimary   = lipgloss.Color("#E9EDEF")
 	ColorTextMuted     = lipgloss.Color("#8696A0")
 	ColorBorder        = lipgloss.Color("#374248")
@@ -179,6 +181,27 @@ var (
 
 	TickPendingStyle = lipgloss.NewStyle().
 			Foreground(ColorTextMuted)
+
+	// Estilos de Citação, Seleção e Banner de Resposta
+	QuoteBarStyle = lipgloss.NewStyle().
+			Foreground(ColorWhatsAppGreen).
+			Bold(true)
+
+	QuoteAuthorStyle = lipgloss.NewStyle().
+				Foreground(ColorWhatsAppGreen).
+				Bold(true)
+
+	QuoteTextStyle = lipgloss.NewStyle().
+			Foreground(ColorTextMuted)
+
+	SelectedBubbleMarkerStyle = lipgloss.NewStyle().
+					Foreground(ColorWhatsAppGreen).
+					Bold(true)
+
+	ReplyBannerStyle = lipgloss.NewStyle().
+				Background(ColorHighlight).
+				Foreground(ColorTextPrimary).
+				Padding(0, 1)
 
 	// Input de Texto
 	InputContainerStyle = lipgloss.NewStyle().

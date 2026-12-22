@@ -144,12 +144,15 @@ func HasKnownName(name, jid string) bool {
 
 // Message representa uma mensagem de texto armazenada localmente
 type Message struct {
-	ID         string    `json:"id"`
-	ChatJID    string    `json:"chat_jid"`
-	SenderJID  string    `json:"sender_jid"`
-	SenderName string    `json:"sender_name"`
-	Text       string    `json:"text"`
-	Timestamp  time.Time `json:"timestamp"`
-	IsFromMe   bool      `json:"is_from_me"`
-	Status     string    `json:"status"` // SENT, DELIVERED, READ, ERROR
+	ID            string    `json:"id"`
+	ChatJID       string    `json:"chat_jid"`
+	SenderJID     string    `json:"sender_jid"`
+	SenderName    string    `json:"sender_name"`
+	Text          string    `json:"text"`
+	Timestamp     time.Time `json:"timestamp"`
+	IsFromMe      bool      `json:"is_from_me"`
+	Status        string    `json:"status"` // SENT, DELIVERED, READ, ERROR
+	ReplyToID     string    `json:"reply_to_id,omitempty"`
+	ReplyToSender string    `json:"reply_to_sender,omitempty"`
+	ReplyToText   string    `json:"reply_to_text,omitempty"`
 }

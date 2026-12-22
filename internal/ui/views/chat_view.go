@@ -1,6 +1,8 @@
 package views
 
 import (
+	"strings"
+
 	"zap_tui/internal/db"
 	"zap_tui/internal/ui/components"
 	"zap_tui/internal/ui/styles"
@@ -37,6 +39,7 @@ func RenderChatView(
 	searchActive bool,
 	searchInputView string,
 	searchQuery string,
+	replyBannerText string,
 ) string {
 	if width < 40 || height < 10 {
 		return "Terminal muito pequeno para exibir a interface do WhatsApp. Por favor, redimensione a janela."
@@ -85,7 +88,18 @@ func RenderChatView(
 	inputBox := inputStyle.Width(layout.RightWidth - 4).Height(inputHeight).MaxHeight(inputHeight + 2).Render(inputView)
 
 	// Painel direito montado
-	rightBodyContent := lipgloss.JoinVertical(lipgloss.Left, rightHeader, vpView, inputBox)
+	var rightBodyContent string
+	if strings.TrimSpace(replyBannerText) != "" {
+		replyBanner := styles.ReplyBannerStyle.
+			Width(layout.RightWidth - 2).
+			MaxWidth(layout.RightWidth - 2).
+			Height(1).
+			MaxHeight(1).
+			Render(replyBannerText)
+		rightBodyContent = lipgloss.JoinVertical(lipgloss.Left, rightHeader, vpView, replyBanner, inputBox)
+	} else {
+		rightBodyContent = lipgloss.JoinVertical(lipgloss.Left, rightHeader, vpView, inputBox)
+	}
 	rightPanelStyle := styles.ChatViewPanelStyle
 	if focus == FocusMessages {
 		rightPanelStyle = styles.ChatViewPanelFocusStyle

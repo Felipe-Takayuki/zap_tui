@@ -78,11 +78,13 @@ type Model struct {
 	chats           []*db.Chat
 	contacts        []*db.Contact
 	activeTab       int // 0: Contatos (1 a 1), 1: Grupos, 2: Todos, 3: Arquivados
-	selectedChatIdx int
-	activeChat      *db.Chat
+	selectedChatIdx        int
+	activeChat             *db.Chat
 	messages               map[string][]*db.Message
 	renderedCache          map[string]string
 	historyRequestInFlight map[string]bool
+	selectedMsgIdx         int
+	replyingTo             *db.Message
 
 	searchInput   textinput.Model
 	searchActive  bool
@@ -275,8 +277,13 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.messages[msg.ChatJID] = msg.Messages
 		m.clearChatCache(msg.ChatJID)
 		if m.activeChat != nil && m.activeChat.JID == msg.ChatJID {
-			m.refreshViewport()
 			newCount := len(msg.Messages)
+			if oldCount == 0 && newCount > 0 {
+				m.selectedMsgIdx = newCount - 1
+			} else if oldCount > 0 && newCount > oldCount {
+				m.selectedMsgIdx += (newCount - oldCount)
+			}
+			m.refreshViewport()
 			if oldCount == 0 {
 				m.vp.GotoBottom()
 			} else if newCount > oldCount {
@@ -510,8 +517,17 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.searchActive || m.isSearchFiltering() {
 				return m, m.exitSearchMode(true)
 			}
+			if m.replyingTo != nil && m.focus == views.FocusInput {
+				m.clearReply()
+				m.status = "Resposta cancelada"
+				return m, nil
+			}
+			wasMessages := m.focus == views.FocusMessages
 			m.focus = views.FocusList
 			m.input.Blur()
+			if wasMessages {
+				m.refreshViewport()
+			}
 			return m, nil
 		}
 
@@ -675,13 +691,41 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, m.enterSearchMode("")
 			case "r":
 				return m, m.triggerLoadOlderMessages()
+			case "up", "k":
+				if m.activeChat != nil && m.selectedMsgIdx > 0 {
+					m.selectedMsgIdx--
+					m.refreshViewport()
+				} else {
+					if loadCmd := m.triggerLoadOlderMessages(); loadCmd != nil {
+						cmds = append(cmds, loadCmd)
+					}
+				}
+			case "down", "j":
+				if m.activeChat != nil {
+					msgs := m.messages[m.activeChat.JID]
+					if m.selectedMsgIdx < len(msgs)-1 {
+						m.selectedMsgIdx++
+						m.refreshViewport()
+					}
+				}
+			case "enter":
+				if m.activeChat != nil {
+					msgs := m.messages[m.activeChat.JID]
+					if len(msgs) > 0 && m.selectedMsgIdx >= 0 && m.selectedMsgIdx < len(msgs) {
+						target := msgs[m.selectedMsgIdx]
+						m.focus = views.FocusInput
+						m.setReplyingTo(target)
+						m.status = fmt.Sprintf("↩ Respondendo a %s — digite sua mensagem ou Esc para cancelar", replyAuthorLabel(target))
+						return m, m.input.Focus()
+					}
+				}
 			default:
 				wasAtTop := m.vp.AtTop()
 				m.vp, cmd = m.vp.Update(msg)
 				cmds = append(cmds, cmd)
 				if wasAtTop {
 					switch msg.String() {
-					case "up", "k", "pgup", "ctrl+u":
+					case "pgup", "ctrl+u":
 						if loadCmd := m.triggerLoadOlderMessages(); loadCmd != nil {
 							cmds = append(cmds, loadCmd)
 						}
@@ -760,11 +804,13 @@ func (m *Model) View() string {
 		m.searchActive,
 		m.searchInput.View(),
 		strings.TrimSpace(m.searchInput.Value()),
+		m.replyBannerText(),
 	)
 	return strings.TrimRight(view, "\n")
 }
 
 func (m *Model) cycleFocus(delta int) {
+	prevFocus := m.focus
 	if delta > 0 {
 		switch m.focus {
 		case views.FocusList:
@@ -790,6 +836,54 @@ func (m *Model) cycleFocus(delta int) {
 			m.input.Blur()
 		}
 	}
+	if m.focus == views.FocusMessages && prevFocus != views.FocusMessages {
+		if m.activeChat != nil {
+			msgs := m.messages[m.activeChat.JID]
+			if len(msgs) > 0 {
+				m.selectedMsgIdx = len(msgs) - 1
+			} else {
+				m.selectedMsgIdx = 0
+			}
+		} else {
+			m.selectedMsgIdx = 0
+		}
+		m.refreshViewport()
+	} else if prevFocus == views.FocusMessages && m.focus != views.FocusMessages {
+		m.refreshViewport()
+	}
+}
+
+func replyAuthorLabel(msg *db.Message) string {
+	if msg == nil {
+		return "Mensagem"
+	}
+	if msg.IsFromMe {
+		return "Você"
+	}
+	name := strings.TrimSpace(msg.SenderName)
+	if name == "" {
+		return "Mensagem"
+	}
+	return name
+}
+
+func (m *Model) replyBannerText() string {
+	if m.replyingTo == nil {
+		return ""
+	}
+	return fmt.Sprintf("↩ Respondendo a %s: %q  [Esc cancelar]", replyAuthorLabel(m.replyingTo), clipboardPreview(m.replyingTo.Text, 50))
+}
+
+func (m *Model) setReplyingTo(msg *db.Message) {
+	m.replyingTo = msg
+	m.syncInputHeight()
+	m.refreshViewport()
+}
+
+func (m *Model) clearReply() {
+	m.replyingTo = nil
+	m.syncInputHeight()
+	m.refreshViewport()
 }
 
 func (m *Model) syncInputHeight() {
@@ -801,7 +895,11 @@ func (m *Model) syncInputHeight() {
 	if lines > 4 {
 		lines = 4
 	}
-	maxExtra := layout.VpHeight - 2
+	replyLines := 0
+	if m.replyingTo != nil {
+		replyLines = 1
+	}
+	maxExtra := layout.VpHeight - 2 - replyLines
 	if maxExtra < 0 {
 		maxExtra = 0
 	}
@@ -809,7 +907,10 @@ func (m *Model) syncInputHeight() {
 		lines = 1 + maxExtra
 	}
 	m.input.SetHeight(lines)
-	m.vp.Height = layout.VpHeight - (lines - 1)
+	m.vp.Height = layout.VpHeight - (lines - 1) - replyLines
+	if m.vp.Height < 1 {
+		m.vp.Height = 1
+	}
 }
 
 func (m *Model) updateDimensions() {
@@ -995,9 +1096,16 @@ func (m *Model) openOrMaterializeChat(target *db.Chat) tea.Cmd {
 		}
 	}
 
+	var prevJID string
+	if m.activeChat != nil {
+		prevJID = m.activeChat.JID
+	}
 	var loadCmd tea.Cmd
 	if idx >= 0 {
 		loadCmd = m.selectChat(idx, true)
+	} else if prevJID != existing.JID && m.replyingTo != nil {
+		m.replyingTo = nil
+		m.syncInputHeight()
 	}
 	m.focus = views.FocusInput
 	focusCmd := m.input.Focus()
@@ -1057,9 +1165,18 @@ func (m *Model) selectChat(idx int, enterChat bool) tea.Cmd {
 	if idx < 0 || idx >= len(curChats) {
 		return nil
 	}
+	var prevJID string
+	if m.activeChat != nil {
+		prevJID = m.activeChat.JID
+	}
 	m.selectedChatIdx = idx
 	m.activeChat = curChats[idx]
 	chatJID := m.activeChat.JID
+
+	if prevJID != chatJID && m.replyingTo != nil {
+		m.replyingTo = nil
+		m.syncInputHeight()
+	}
 
 	if enterChat {
 		m.client.SetActiveChat(chatJID)
@@ -1070,7 +1187,12 @@ func (m *Model) selectChat(idx int, enterChat bool) tea.Cmd {
 	}
 
 	// Se as mensagens já estiverem carregadas em memória, renderiza instantaneamente
-	if _, ok := m.messages[chatJID]; ok {
+	if msgs, ok := m.messages[chatJID]; ok {
+		if len(msgs) > 0 {
+			m.selectedMsgIdx = len(msgs) - 1
+		} else {
+			m.selectedMsgIdx = 0
+		}
 		m.refreshViewport()
 		m.vp.GotoBottom()
 		return nil
@@ -1119,13 +1241,40 @@ func (m *Model) refreshViewport() {
 		return
 	}
 
+	msgs := m.messages[m.activeChat.JID]
+	effectiveSelIdx := -1
+	if m.focus == views.FocusMessages && len(msgs) > 0 {
+		if m.selectedMsgIdx < 0 {
+			m.selectedMsgIdx = 0
+		} else if m.selectedMsgIdx >= len(msgs) {
+			m.selectedMsgIdx = len(msgs) - 1
+		}
+		effectiveSelIdx = m.selectedMsgIdx
+	}
+
+	if effectiveSelIdx >= 0 {
+		rendered, selStart, selEnd := components.RenderMessageHistoryWithSelection(msgs, m.vp.Width, m.activeChat.IsGroup, effectiveSelIdx)
+		m.vp.SetContent(rendered)
+		if selStart >= 0 {
+			if selStart < m.vp.YOffset {
+				y := selStart - 1
+				if y < 0 {
+					y = 0
+				}
+				m.vp.SetYOffset(y)
+			} else if selEnd >= m.vp.YOffset+m.vp.Height {
+				m.vp.SetYOffset(selEnd - m.vp.Height + 1)
+			}
+		}
+		return
+	}
+
 	cacheKey := fmt.Sprintf("%s:%d", m.activeChat.JID, m.vp.Width)
 	if cached, ok := m.renderedCache[cacheKey]; ok {
 		m.vp.SetContent(cached)
 		return
 	}
 
-	msgs := m.messages[m.activeChat.JID]
 	rendered := components.RenderMessageHistory(msgs, m.vp.Width, m.activeChat.IsGroup)
 	m.renderedCache[cacheKey] = rendered
 	m.vp.SetContent(rendered)
@@ -1400,6 +1549,23 @@ func (m *Model) handleInputSubmit(inputVal string) tea.Cmd {
 		return m.triggerLoadOlderMessages()
 	}
 
+	if inputVal == "/cancel" || inputVal == "/cancelar" {
+		if m.replyingTo != nil {
+			m.clearReply()
+			m.status = "Resposta cancelada"
+		} else {
+			m.status = "Nenhuma resposta ativa para cancelar"
+		}
+		return nil
+	}
+
+	if inputVal == "/r" || inputVal == "/reply" || inputVal == "/responder" ||
+		strings.HasPrefix(inputVal, "/r ") ||
+		strings.HasPrefix(inputVal, "/reply ") ||
+		strings.HasPrefix(inputVal, "/responder ") {
+		return m.handleReplyCommand(inputVal)
+	}
+
 	if inputVal == "/copy" || inputVal == "/cp" || inputVal == "/copiar" ||
 		strings.HasPrefix(inputVal, "/copy ") ||
 		strings.HasPrefix(inputVal, "/cp ") ||
@@ -1408,7 +1574,7 @@ func (m *Model) handleInputSubmit(inputVal string) tea.Cmd {
 	}
 
 	if inputVal == "/help" || inputVal == "/ajuda" || inputVal == "/?" {
-		m.status = "Comandos: Ctrl+F buscar | /copy [N|r] | /to <núm> <msg> | /find <termo> | /archive | /unarchive | /name <novo nome> | /more (/reload) | /new <núm> | /clear"
+		m.status = "Comandos: Ctrl+F buscar | /r [N|r] [msg] | /cancel | /copy [N|r] | /to <núm> <msg> | /find <termo> | /archive | /unarchive | /name <novo nome> | /more (/reload) | /new <núm> | /clear"
 		return nil
 	}
 
@@ -1436,7 +1602,92 @@ func (m *Model) handleInputSubmit(inputVal string) tea.Cmd {
 		return nil
 	}
 
-	return m.sendMessageCmd(targetJID, inputVal)
+	replyTarget := m.replyingTo
+	if replyTarget != nil {
+		m.clearReply()
+	}
+	return m.sendReplyCmd(targetJID, inputVal, replyTarget)
+}
+
+func (m *Model) handleReplyCommand(inputVal string) tea.Cmd {
+	if m.activeChat == nil {
+		m.status = "Nenhuma conversa selecionada para responder"
+		return nil
+	}
+	msgs := m.messages[m.activeChat.JID]
+	if len(msgs) == 0 {
+		m.status = "Nenhuma mensagem carregada nesta conversa"
+		return nil
+	}
+
+	trimmed := strings.TrimSpace(inputVal)
+	afterPrefix := ""
+	for _, pfx := range []string{"/responder", "/reply", "/r"} {
+		if trimmed == pfx {
+			afterPrefix = ""
+			break
+		}
+		if strings.HasPrefix(trimmed, pfx+" ") || strings.HasPrefix(trimmed, pfx+"\t") || strings.HasPrefix(trimmed, pfx+"\n") {
+			afterPrefix = strings.TrimLeft(strings.TrimPrefix(trimmed, pfx), " \t")
+			break
+		}
+	}
+	afterPrefix = strings.TrimSpace(afterPrefix)
+
+	var target *db.Message
+	var rest string
+
+	if afterPrefix == "" {
+		target = msgs[len(msgs)-1]
+	} else {
+		splitIdx := strings.IndexAny(afterPrefix, " \t\n\r")
+		var token string
+		if splitIdx < 0 {
+			token = afterPrefix
+		} else {
+			token = afterPrefix[:splitIdx]
+			rest = strings.TrimSpace(afterPrefix[splitIdx:])
+		}
+
+		tokLower := strings.ToLower(token)
+		switch tokLower {
+		case "r", "recv", "recebida":
+			for i := len(msgs) - 1; i >= 0; i-- {
+				if !msgs[i].IsFromMe {
+					target = msgs[i]
+					break
+				}
+			}
+			if target == nil {
+				m.status = "Nenhuma mensagem recebida nesta conversa"
+				return nil
+			}
+		default:
+			n, err := strconv.Atoi(tokLower)
+			if err != nil || n < 1 {
+				m.status = "Uso: /r [N|r] [mensagem] (ex: /r, /r 2, /r r Obrigado!)"
+				return nil
+			}
+			if n > len(msgs) {
+				m.status = fmt.Sprintf("Índice inválido: #%d (apenas %d mensagens carregadas)", n, len(msgs))
+				return nil
+			}
+			target = msgs[len(msgs)-n]
+		}
+	}
+
+	if rest != "" {
+		targetJID, err := types.ParseJID(m.activeChat.JID)
+		if err != nil {
+			m.status = "JID do chat atual inválido"
+			return nil
+		}
+		return m.sendReplyCmd(targetJID, rest, target)
+	}
+
+	m.setReplyingTo(target)
+	m.status = fmt.Sprintf("↩ Respondendo a %s — digite sua mensagem ou Esc para cancelar", replyAuthorLabel(target))
+	return nil
 }
 
 func (m *Model) handleCopyCommand(inputVal string) tea.Cmd {
@@ -1536,6 +1787,16 @@ func clipboardPreview(text string, maxRunes int) string {
 func (m *Model) sendMessageCmd(targetJID types.JID, text string) tea.Cmd {
 	return func() tea.Msg {
 		msg, err := m.client.SendMessage(targetJID, text)
+		return MsgSendResult{
+			Message: msg,
+			Err:     err,
+		}
+	}
+}
+
+func (m *Model) sendReplyCmd(targetJID types.JID, text string, replyTo *db.Message) tea.Cmd {
+	return func() tea.Msg {
+		msg, err := m.client.SendReply(targetJID, text, replyTo)
 		return MsgSendResult{
 			Message: msg,
 			Err:     err,

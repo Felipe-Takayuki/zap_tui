@@ -46,6 +46,7 @@ func TestChatView_RealGroupsHeight(t *testing.T) {
 			tab,
 			100, 50, 150, 20,
 			false, "", "",
+			"",
 		)
 		actualH := lipgloss.Height(fullView)
 		actualW := lipgloss.Width(fullView)
@@ -74,6 +75,7 @@ func TestChatView_RealGroupsHeight(t *testing.T) {
 		0,
 		100, 50, 150, 20,
 		true, "🔍 joao", "joao",
+		"",
 	)
 	actualH := lipgloss.Height(searchView)
 	actualW := lipgloss.Width(searchView)
@@ -102,6 +104,7 @@ func TestChatView_RealGroupsHeight(t *testing.T) {
 		0,
 		100, 50, 150, 20,
 		false, "", "",
+		"",
 	)
 	actualH = lipgloss.Height(multiView)
 	actualW = lipgloss.Width(multiView)
@@ -112,5 +115,63 @@ func TestChatView_RealGroupsHeight(t *testing.T) {
 	}
 	if actualW != w-1 {
 		t.Errorf("Multiline: esperado largura %d, obteve %d", w-1, actualW)
+	}
+
+	vpReply := viewport.New(layout.VpWidth, layout.VpHeight-1)
+	replyView := RenderChatView(
+		w, h,
+		chats,
+		0,
+		chats[0],
+		vpReply,
+		ti.View(),
+		1,
+		FocusInput,
+		"Conectado",
+		"Takayuki",
+		"551499999999",
+		0,
+		100, 50, 150, 20,
+		false, "", "",
+		"↩ Respondendo a Alice: Oi, tudo bem?",
+	)
+	actualH = lipgloss.Height(replyView)
+	actualW = lipgloss.Width(replyView)
+	lines = strings.Split(replyView, "\n")
+	t.Logf("ReplyBanner: fullView height = %d, lines = %d, width = %d", actualH, len(lines), actualW)
+	if actualH != h-1 || len(lines) != h-1 {
+		t.Errorf("ReplyBanner: esperado %d linhas, obteve height=%d, lines=%d", h-1, actualH, len(lines))
+	}
+	if actualW != w-1 {
+		t.Errorf("ReplyBanner: esperado largura %d, obteve %d", w-1, actualW)
+	}
+
+	vpReplyMulti := viewport.New(layout.VpWidth, layout.VpHeight-3)
+	replyMultiView := RenderChatView(
+		w, h,
+		chats,
+		0,
+		chats[0],
+		vpReplyMulti,
+		"💬 Linha 1\n   Linha 2\n   Linha 3",
+		3,
+		FocusInput,
+		"Conectado",
+		"Takayuki",
+		"551499999999",
+		0,
+		100, 50, 150, 20,
+		false, "", "",
+		"↩ Respondendo a Alice: Oi, tudo bem?",
+	)
+	actualH = lipgloss.Height(replyMultiView)
+	actualW = lipgloss.Width(replyMultiView)
+	lines = strings.Split(replyMultiView, "\n")
+	t.Logf("ReplyBanner + Multiline: fullView height = %d, lines = %d, width = %d", actualH, len(lines), actualW)
+	if actualH != h-1 || len(lines) != h-1 {
+		t.Errorf("ReplyBanner + Multiline: esperado %d linhas, obteve height=%d, lines=%d", h-1, actualH, len(lines))
+	}
+	if actualW != w-1 {
+		t.Errorf("ReplyBanner + Multiline: esperado largura %d, obteve %d", w-1, actualW)
 	}
 }
