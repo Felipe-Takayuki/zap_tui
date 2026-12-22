@@ -2,6 +2,7 @@ package whatsapp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ import (
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
+	waLog "go.mau.fi/whatsmeow/util/log"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -26,11 +28,13 @@ type Client struct {
 	container     *sqlstore.Container
 	store         *db.Store
 	dispatcher    func(any)
+	logger        waLog.Logger
 	loggerCleanup func()
 
 	mu            sync.RWMutex
 	activeChatJID string
 	connected     bool
+	connectWaitCh chan error
 }
 
 // NewClient cria e configura uma instância do cliente whatsmeow integrada ao SQLite
@@ -67,6 +71,7 @@ func NewClient(dbPath, logFile string, storeDB *db.Store, dispatcher func(any)) 
 		container:     container,
 		store:         storeDB,
 		dispatcher:    dispatcher,
+		logger:        logger,
 		loggerCleanup: cleanup,
 	}
 
@@ -80,21 +85,98 @@ func (c *Client) HasSavedSession() bool {
 	return c.cli.Store.ID != nil
 }
 
-// IsConnected informa se o socket do whatsmeow está conectado no momento
+func (c *Client) notifyConnectWait(err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.connectWaitCh != nil {
+		select {
+		case c.connectWaitCh <- err:
+		default:
+		}
+		c.connectWaitCh = nil
+	}
+}
+
+// IsConnected informa se o socket do whatsmeow está conectado e autenticado no momento
 func (c *Client) IsConnected() bool {
-	return c.cli != nil && c.cli.IsConnected()
+	c.mu.RLock()
+	cli := c.cli
+	c.mu.RUnlock()
+	return cli != nil && cli.IsConnected() && cli.IsLoggedIn()
 }
 
 // Reconnect fecha qualquer socket antigo/travado e inicia uma nova conexão com o WhatsApp
 func (c *Client) Reconnect(ctx context.Context) error {
-	if c.cli == nil {
+	c.mu.RLock()
+	cli := c.cli
+	c.mu.RUnlock()
+	if cli == nil {
 		return fmt.Errorf("cliente WhatsApp não inicializado")
 	}
-	c.cli.Disconnect()
+
+	cli.Disconnect()
 	c.mu.Lock()
 	c.connected = false
 	c.mu.Unlock()
-	return c.Connect(ctx)
+
+	if cli.Store == nil || cli.Store.Deleted {
+		if c.container == nil {
+			return fmt.Errorf("armazenamento WhatsApp não inicializado")
+		}
+		deviceStore := c.container.NewDevice()
+		newCli := whatsmeow.NewClient(deviceStore, c.logger)
+		newCli.EnableAutoReconnect = true
+		newCli.InitialAutoReconnect = true
+		newCli.AddEventHandler(c.handleEvent)
+		c.mu.Lock()
+		c.cli = newCli
+		c.mu.Unlock()
+		cli = newCli
+	}
+
+	if cli.Store.ID == nil {
+		return c.Connect(context.Background())
+	}
+
+	waitCh := make(chan error, 1)
+	c.mu.Lock()
+	c.connectWaitCh = waitCh
+	c.mu.Unlock()
+
+	cli.InitialAutoReconnect = false
+	defer func() {
+		cli.InitialAutoReconnect = true
+	}()
+
+	if err := cli.Connect(); err != nil && !errors.Is(err, whatsmeow.ErrAlreadyConnected) {
+		c.mu.Lock()
+		if c.connectWaitCh == waitCh {
+			c.connectWaitCh = nil
+		}
+		c.mu.Unlock()
+		return fmt.Errorf("falha ao reconectar sessão salva: %w", err)
+	}
+
+	if cli.IsLoggedIn() {
+		c.mu.Lock()
+		if c.connectWaitCh == waitCh {
+			c.connectWaitCh = nil
+		}
+		c.mu.Unlock()
+		return nil
+	}
+
+	select {
+	case err := <-waitCh:
+		return err
+	case <-ctx.Done():
+		c.mu.Lock()
+		if c.connectWaitCh == waitCh {
+			c.connectWaitCh = nil
+		}
+		c.mu.Unlock()
+		return fmt.Errorf("tempo limite aguardando confirmação do servidor WhatsApp")
+	}
 }
 
 // SetActiveChat define qual chat está visualizado no momento para evitar notificações indevidas
@@ -172,6 +254,7 @@ func (c *Client) handleEvent(rawEvt any) {
 		c.mu.Lock()
 		c.connected = true
 		c.mu.Unlock()
+		c.notifyConnectWait(nil)
 
 		userJID := types.EmptyJID
 		if c.cli.Store.ID != nil {
@@ -210,12 +293,14 @@ func (c *Client) handleEvent(rawEvt any) {
 		c.mu.Lock()
 		c.connected = false
 		c.mu.Unlock()
+		c.notifyConnectWait(fmt.Errorf("servidor fechou a conexão WebSocket"))
 		c.dispatch(MsgDisconnected{Reason: "Conexão perdida com os servidores do WhatsApp"})
 
 	case *events.StreamReplaced:
 		c.mu.Lock()
 		c.connected = false
 		c.mu.Unlock()
+		c.notifyConnectWait(fmt.Errorf("sessão substituída em outro acesso"))
 		c.dispatch(MsgDisconnected{Reason: "Sessão substituída em outro acesso"})
 
 	case *events.KeepAliveTimeout:
@@ -228,6 +313,7 @@ func (c *Client) handleEvent(rawEvt any) {
 		c.mu.Lock()
 		c.connected = true
 		c.mu.Unlock()
+		c.notifyConnectWait(nil)
 
 		userJID := types.EmptyJID
 		pushName := ""
@@ -247,13 +333,38 @@ func (c *Client) handleEvent(rawEvt any) {
 		c.mu.Lock()
 		c.connected = false
 		c.mu.Unlock()
-		c.dispatch(MsgDisconnected{Reason: fmt.Sprintf("Falha ao conectar (%v)", evt.Reason)})
+		desc := evt.PermanentDisconnectDescription()
+		c.notifyConnectWait(fmt.Errorf("falha de autenticação (%s)", desc))
+		c.dispatch(MsgDisconnected{Reason: desc})
+
+	case *events.ClientOutdated:
+		c.mu.Lock()
+		c.connected = false
+		c.mu.Unlock()
+		c.notifyConnectWait(fmt.Errorf("versão do WhatsApp desatualizada (ClientOutdated — atualize o whatsmeow)"))
+		c.dispatch(MsgDisconnected{Reason: "Cliente WhatsApp desatualizado (ClientOutdated)"})
+
+	case *events.StreamError:
+		c.mu.Lock()
+		c.connected = false
+		c.mu.Unlock()
+		c.notifyConnectWait(fmt.Errorf("erro de stream WhatsApp (código %s)", evt.Code))
+		c.dispatch(MsgDisconnected{Reason: fmt.Sprintf("Erro de stream (%s)", evt.Code)})
+
+	case *events.TemporaryBan:
+		c.mu.Lock()
+		c.connected = false
+		c.mu.Unlock()
+		c.notifyConnectWait(fmt.Errorf("conta temporariamente suspensa (%s)", evt.String()))
+		c.dispatch(MsgDisconnected{Reason: "Conta temporariamente suspensa"})
 
 	case *events.LoggedOut:
 		c.mu.Lock()
 		c.connected = false
 		c.mu.Unlock()
-		c.dispatch(MsgLoggedOut{Reason: evt.PermanentDisconnectDescription()})
+		desc := evt.PermanentDisconnectDescription()
+		c.notifyConnectWait(fmt.Errorf("sessão desconectada (%s)", desc))
+		c.dispatch(MsgLoggedOut{Reason: desc})
 
 	case *events.HistorySync:
 		go c.handleHistorySync(evt.Data)
@@ -623,7 +734,7 @@ func (c *Client) SendMessage(to types.JID, text string) (*db.Message, error) {
 
 // SendReply envia uma mensagem de texto (opcionalmente citando replyTo) pelo whatsmeow e salva no banco local
 func (c *Client) SendReply(to types.JID, text string, replyTo *db.Message) (*db.Message, error) {
-	if c.cli == nil || !c.cli.IsConnected() {
+	if !c.IsConnected() {
 		return nil, fmt.Errorf("websocket desconectado — use Ctrl+R ou /reconnect para reconectar")
 	}
 

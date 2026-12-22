@@ -259,8 +259,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case MsgReconnectResult:
 		m.reconnecting = false
 		if msg.Err != nil {
-			m.status = fmt.Sprintf("Falha ao reconectar: %v (Ctrl+R para tentar novamente)", msg.Err)
-		} else if m.client != nil && m.client.IsConnected() {
+			m.status = fmt.Sprintf("Falha ao reconectar: %v (Ctrl+R)", msg.Err)
+		} else if m.state != StateLogin && m.client != nil && m.client.IsConnected() {
 			m.status = "Conectado"
 		}
 

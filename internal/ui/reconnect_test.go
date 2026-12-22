@@ -197,6 +197,46 @@ func TestModel_Reconnect_WhatsAppStatusMessages(t *testing.T) {
 	}
 }
 
+func TestModel_Reconnect_NilErrorWhenDisconnectedDoesNotFakeConnected(t *testing.T) {
+	t.Run("StateChat", func(t *testing.T) {
+		m, _, cleanup := setupTestModel(t)
+		defer cleanup()
+
+		m.state = StateChat
+		m.reconnecting = true
+		m.status = "Reconectando..."
+
+		if m.client == nil || m.client.IsConnected() {
+			t.Fatalf("esperava cliente de teste desconectado")
+		}
+
+		_, _ = m.Update(MsgReconnectResult{Err: nil})
+		if m.reconnecting {
+			t.Fatalf("esperava m.reconnecting=false após MsgReconnectResult")
+		}
+		if m.status == "Conectado" {
+			t.Fatalf("não deveria marcar status como 'Conectado' quando client.IsConnected() é false")
+		}
+	})
+
+	t.Run("StateLogin", func(t *testing.T) {
+		m, _, cleanup := setupTestModel(t)
+		defer cleanup()
+
+		m.state = StateLogin
+		m.reconnecting = true
+		m.status = "Aguardando leitura do QR Code"
+
+		_, _ = m.Update(MsgReconnectResult{Err: nil})
+		if m.reconnecting {
+			t.Fatalf("esperava m.reconnecting=false após MsgReconnectResult")
+		}
+		if m.status != "Aguardando leitura do QR Code" {
+			t.Fatalf("esperava status de QR Code preservado, obteve %q", m.status)
+		}
+	})
+}
+
 func TestModel_Reconnect_HelpAndUnavailableClient(t *testing.T) {
 	m, _, cleanup := setupTestModel(t)
 	defer cleanup()
