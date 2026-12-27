@@ -142,17 +142,54 @@ func HasKnownName(name, jid string) bool {
 	return hasLetterOrSymbol
 }
 
+// Tipos de mídia suportados para persistência e visualização
+const (
+	MediaTypeImage   = "image"
+	MediaTypeSticker = "sticker"
+	MediaTypeVideo   = "video"
+)
+
 // Message representa uma mensagem de texto armazenada localmente
 type Message struct {
-	ID            string    `json:"id"`
-	ChatJID       string    `json:"chat_jid"`
-	SenderJID     string    `json:"sender_jid"`
-	SenderName    string    `json:"sender_name"`
-	Text          string    `json:"text"`
-	Timestamp     time.Time `json:"timestamp"`
-	IsFromMe      bool      `json:"is_from_me"`
-	Status        string    `json:"status"` // SENT, DELIVERED, READ, ERROR
-	ReplyToID     string    `json:"reply_to_id,omitempty"`
-	ReplyToSender string    `json:"reply_to_sender,omitempty"`
-	ReplyToText   string    `json:"reply_to_text,omitempty"`
+	ID                 string    `json:"id"`
+	ChatJID            string    `json:"chat_jid"`
+	SenderJID          string    `json:"sender_jid"`
+	SenderName         string    `json:"sender_name"`
+	Text               string    `json:"text"`
+	Timestamp          time.Time `json:"timestamp"`
+	IsFromMe           bool      `json:"is_from_me"`
+	Status             string    `json:"status"` // SENT, DELIVERED, READ, ERROR
+	ReplyToID          string    `json:"reply_to_id,omitempty"`
+	ReplyToSender      string    `json:"reply_to_sender,omitempty"`
+	ReplyToText        string    `json:"reply_to_text,omitempty"`
+	MediaType          string    `json:"media_type,omitempty"`
+	MediaMimeType      string    `json:"media_mimetype,omitempty"`
+	MediaDirectPath    string    `json:"media_direct_path,omitempty"`
+	MediaURL           string    `json:"media_url,omitempty"`
+	MediaKey           []byte    `json:"-"`
+	MediaFileSHA256    []byte    `json:"-"`
+	MediaFileEncSHA256 []byte    `json:"-"`
+	MediaFileLength    uint64    `json:"media_file_length,omitempty"`
+	MediaWidth         int       `json:"media_width,omitempty"`
+	MediaHeight        int       `json:"media_height,omitempty"`
+	MediaSeconds       int       `json:"media_seconds,omitempty"`
+	MediaIsAnimated    bool      `json:"media_is_animated,omitempty"`
+	MediaThumbnail     []byte    `json:"-"`
+	MediaLocalPath     string    `json:"media_local_path,omitempty"`
+}
+
+// HasMedia indica se a mensagem possui mídia visual suportada (imagem, figurinha ou vídeo)
+func (m *Message) HasMedia() bool {
+	if m == nil {
+		return false
+	}
+	return m.MediaType == MediaTypeImage || m.MediaType == MediaTypeSticker || m.MediaType == MediaTypeVideo
+}
+
+// CanDownloadMedia indica se a mídia já está em cache local ou possui metadados suficientes para download
+func (m *Message) CanDownloadMedia() bool {
+	if !m.HasMedia() {
+		return false
+	}
+	return m.MediaLocalPath != "" || (strings.TrimSpace(m.MediaDirectPath) != "" && len(m.MediaKey) > 0)
 }

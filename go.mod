@@ -10,6 +10,7 @@ require (
 	github.com/charmbracelet/lipgloss v1.0.0
 	github.com/mdp/qrterminal/v3 v3.2.1
 	go.mau.fi/whatsmeow v0.0.0-20261221172530-a05cc9d48b9a
+	golang.org/x/image v0.49.0
 	golang.org/x/text v0.45.0
 	google.golang.org/protobuf v1.36.12
 	modernc.org/sqlite v1.59.0

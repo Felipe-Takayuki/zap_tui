@@ -48,6 +48,11 @@ zap_tui/
 │   │   ├── models.go                # Modelos de dados locais (Chat, Message)
 │   │   ├── store.go                 # Gerenciamento SQLite local com WAL
 │   │   └── store_test.go            # Testes de persistência
+│   ├── media/
+│   │   ├── cache.go                 # Cache local persistente de mídias
+│   │   ├── webp.go                  # Decodificação de WebP (figurinhas estáticas/animadas)
+│   │   ├── thumbnail.go             # Renderização de miniaturas ANSI TrueColor half-block
+│   │   └── opener.go                # Abertura isolada em visualizador/player externo
 │   ├── whatsapp/
 │   │   ├── client.go                # Gerenciador de conexão whatsmeow e envio
 │   │   ├── events.go                # Tipos de mensagens desacopladas para a UI
@@ -106,6 +111,7 @@ go build -o zap_tui ./cmd/zap_tui
 
 #### Flags Disponíveis:
 - `-db <caminho>`: Caminho do arquivo SQLite (padrão: `~/.zap_tui/session.db`).
+- `-media-dir <caminho>`: Diretório de cache local de mídias baixadas sob demanda (padrão: `~/.zap_tui/media`).
 - `-log <caminho>`: Gravar logs de rede do WhatsApp em um arquivo texto (ex: `-log zap.log`).
 - `-debug`: Ativa logs detalhados de depuração.
 
@@ -117,6 +123,10 @@ go build -o zap_tui ./cmd/zap_tui
   - Filtre rapidamente entre **Contatos** (1 a 1), **Grupos**, **Todos** e **Arquivados** com contadores numéricos atualizados dinamicamente.
 - **🔍 Busca Interativa de Contatos por Nome**:
   - Filtragem em tempo real na barra lateral com `/` ou `Ctrl + F`, ignorando maiúsculas e acentos, pesquisando tanto conversas existentes quanto toda a agenda sincronizada do WhatsApp e grupos.
+- **🖼️ Visualização de Imagens, Figurinhas e Vídeos**:
+  - Miniaturas coloridas inline (ANSI TrueColor half-block) renderizadas diretamente dentro dos balões de conversa, com transparência alfa integrada para figurinhas.
+  - Download sob demanda com cache persistente em `~/.zap_tui/media/`.
+  - Abertura isolada em visualizador/player externo (`feh`/`imv`/`xdg-open` para imagens e figurinhas estáticas; `mpv`/`ffplay`/`xdg-open` com loop para figurinhas animadas, GIFs e vídeos; personalizável via `ZAP_IMAGE_VIEWER` e `ZAP_VIDEO_PLAYER`).
 - **📋 Cópia e Colagem de Mensagens (Multilinha)**:
   - Seleção nativa com o mouse liberada no terminal, comando `/copy [N|r]` para copiar o texto limpo de mensagens para a área de transferência (Wayland/X11/macOS/Windows/OSC52), e colagem via `Ctrl + V` ou `Ctrl + Shift + V` preservando múltiplas linhas.
 - **↩️ Respostas Citadas (Quoted Replies)**:
@@ -151,6 +161,7 @@ go build -o zap_tui ./cmd/zap_tui
 | `↑` / `↓` ou `k` / `j` | Navega entre as conversas (na lista) ou rola o histórico (nas mensagens; ao atingir o topo, recarrega mensagens anteriores) |
 | `r` | No histórico de mensagens: recarrega mensagens anteriores (do SQLite local e sob demanda do celular) |
 | `Enter` | Na lista: abre a conversa selecionada. No histórico (`FocusMessages`): `↑`/`↓` destaca mensagens e `Enter` inicia uma resposta citada. No campo de texto: envia a mensagem ou comando |
+| `o`, `Espaço` ou `v` | No histórico (`FocusMessages`): baixa (se ainda não estiver em cache) e abre a imagem, figurinha ou vídeo selecionado no visualizador externo |
 | `Alt + Enter` ou `Ctrl + J` | Insere uma quebra de linha manual no campo de mensagem |
 | `Ctrl + V` / `Ctrl + Shift + V` | Cola texto da área de transferência preservando quebras de linha (foca automaticamente o campo de mensagem ou cola na busca se ela estiver ativa) |
 | `/` (na lista ou histórico) / `Ctrl + F` (global) | Abre a barra de busca interativa de contatos por nome na barra lateral |
@@ -168,6 +179,7 @@ go build -o zap_tui ./cmd/zap_tui
 | `/new <número> [nome]` | Inicia ou abre uma conversa com o número informado | `/new 5511988887777 Maria` |
 | `/name <novo nome>` | Define um apelido/nome personalizado para a conversa ativa | `/name Paul Fatec` |
 | `/copy [N|r]` ou `/cp [N|r]` | Copia o texto limpo da última mensagem (`/copy`), da N-ésima mais recente (`/copy 2`) ou da última recebida (`/copy r`) | `/copy` ou `/copy 2` ou `/copy r` |
+| `/ver [N|r]` (ou `/open`, `/abrir`, `/view`, `/media`) | Abre a última mídia da conversa (`/ver`), a última mídia recebida (`/ver r`) ou a N-ésima mensagem mais recente (`/ver 2`) no visualizador externo | `/ver` ou `/ver r` ou `/ver 2` |
 | `/r [N|r] [msg]` (ou `/reply`, `/responder`) | Responde citando a última mensagem (`/r`), a N-ésima mais recente (`/r 2`) ou a última recebida (`/r r`), opcionalmente já enviando `[msg]` | `/r Olá!` ou `/r 2 concordo` ou `/r r` |
 | `/cancel` ou `/cancelar` | Cancela o modo de resposta citada ativo | `/cancel` |
 | `/more`, `/load` ou `/reload` | Carrega mensagens anteriores do histórico local e, ao atingir o limite local, solicita automaticamente mensagens mais antigas ao celular via WhatsApp (`ON_DEMAND`) | `/more` ou `/reload` |

@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"zap_tui/internal/db"
+	"zap_tui/internal/media"
 	"zap_tui/internal/ui/styles"
 
 	"github.com/charmbracelet/lipgloss"
@@ -53,6 +54,11 @@ func RenderMessageHistory(messages []*db.Message, width int, isGroup bool) strin
 // RenderMessageHistoryWithSelection renderiza o histórico destacando a mensagem selecionada
 // e retornando as linhas inicial e final (0-indexed) do balão selecionado.
 func RenderMessageHistoryWithSelection(messages []*db.Message, width int, isGroup bool, selectedIdx int) (string, int, int) {
+	return RenderMessageHistoryWithMediaState(messages, width, isGroup, selectedIdx, nil)
+}
+
+// RenderMessageHistoryWithMediaState renderiza o histórico com destaque opcional e estado de download de mídia.
+func RenderMessageHistoryWithMediaState(messages []*db.Message, width int, isGroup bool, selectedIdx int, downloading map[string]bool) (string, int, int) {
 	if len(messages) == 0 {
 		empty := lipgloss.NewStyle().
 			Foreground(styles.ColorTextMuted).
@@ -168,7 +174,8 @@ func RenderMessageHistoryWithSelection(messages []*db.Message, width int, isGrou
 				bubbleMaxW -= 2
 			}
 
-			bubble := renderSingleBubble(msg, cluster.isFromMe, isGroup, isFirst, bubbleMaxW)
+			isDownloading := downloading != nil && downloading[msg.ID]
+			bubble := renderSingleBubble(msg, cluster.isFromMe, isGroup, isFirst, bubbleMaxW, isDownloading)
 			bWidth := lipgloss.Width(bubble)
 			lines := strings.Split(bubble, "\n")
 
@@ -295,7 +302,7 @@ func buildQuoteBlock(msg *db.Message, isFromMe bool, contentW int) (rawLines []s
 	return rawLines, quoteBg
 }
 
-func renderSingleBubble(msg *db.Message, isFromMe bool, isGroup bool, isFirstInCluster bool, maxBubbleWidth int) string {
+func renderSingleBubble(msg *db.Message, isFromMe bool, isGroup bool, isFirstInCluster bool, maxBubbleWidth int, isDownloading bool) string {
 	timeStr := msg.Timestamp.Format("15:04")
 	var timeMeta string
 	if isFromMe {
@@ -343,6 +350,209 @@ func renderSingleBubble(msg *db.Message, isFromMe bool, isGroup bool, isFirstInC
 	}
 
 	timeW := lipgloss.Width(timeMeta)
+
+	// Renderização especial para mensagens com mídia (imagem, figurinha ou vídeo)
+	if msg.HasMedia() {
+		bubbleBg := styles.ColorRecvBubble
+		bgHex := "#202C33"
+		if isFromMe {
+			bubbleBg = styles.ColorSentBubble
+			bgHex = "#005C4B"
+		}
+
+		maxThumbCols := 28
+		maxThumbRows := 10
+		if msg.MediaType == db.MediaTypeSticker {
+			maxThumbCols = 18
+			maxThumbRows = 9
+		}
+		if maxThumbCols > contentW {
+			maxThumbCols = contentW
+		}
+
+		thumbLines := media.RenderInlineANSI(msg, bgHex, maxThumbCols, maxThumbRows)
+		thumbW := 0
+		if len(thumbLines) > 0 {
+			thumbW = lipgloss.Width(thumbLines[0])
+		}
+
+		badgeText := media.FormatMediaBadge(msg, msg.MediaLocalPath != "", isDownloading)
+		badgeLines := wrapText(badgeText, contentW)
+
+		caption := media.ExtractMediaCaption(msg)
+		var captionLines []string
+		if caption != "" {
+			for _, p := range strings.Split(caption, "\n") {
+				if p == "" {
+					captionLines = append(captionLines, "")
+					continue
+				}
+				captionLines = append(captionLines, wrapText(p, contentW)...)
+			}
+		}
+
+		maxLineW := timeW
+		if senderHeader != "" {
+			if w := lipgloss.Width(senderHeader); w > maxLineW {
+				maxLineW = w
+			}
+		}
+		if hasQuote {
+			for _, qr := range quoteRaw {
+				if w := 2 + lipgloss.Width(qr.text); w > maxLineW {
+					maxLineW = w
+				}
+			}
+		}
+		if thumbW > maxLineW {
+			maxLineW = thumbW
+		}
+		for _, bl := range badgeLines {
+			if w := lipgloss.Width(bl); w > maxLineW {
+				maxLineW = w
+			}
+		}
+		for _, cl := range captionLines {
+			if w := lipgloss.Width(cl); w > maxLineW {
+				maxLineW = w
+			}
+		}
+		if maxLineW > contentW {
+			maxLineW = contentW
+		}
+
+		bubblePadStyle := lipgloss.NewStyle().Background(bubbleBg)
+		badgeStyle := styles.MediaMetaStyle.Background(bubbleBg)
+
+		var allLines []string
+		if senderHeader != "" {
+			allLines = append(allLines, senderHeader)
+		}
+		if hasQuote {
+			barStyle := styles.QuoteBarStyle.Background(quoteBg)
+			authorStyle := styles.QuoteAuthorStyle.Background(quoteBg)
+			textStyle := styles.QuoteTextStyle.Background(quoteBg)
+			padStyle := lipgloss.NewStyle().Background(quoteBg)
+			bar := barStyle.Render("▎ ")
+			for _, qr := range quoteRaw {
+				curW := 2 + lipgloss.Width(qr.text)
+				pad := maxLineW - curW
+				if pad < 0 {
+					pad = 0
+				}
+				var body string
+				if qr.isAuthor {
+					body = authorStyle.Render(qr.text)
+				} else {
+					body = textStyle.Render(qr.text)
+				}
+				if pad > 0 {
+					body += padStyle.Render(strings.Repeat(" ", pad))
+				}
+				allLines = append(allLines, bar+body)
+			}
+		}
+
+		for _, tl := range thumbLines {
+			pad := maxLineW - thumbW
+			if pad > 0 {
+				allLines = append(allLines, tl+bubblePadStyle.Render(strings.Repeat(" ", pad)))
+			} else {
+				allLines = append(allLines, tl)
+			}
+		}
+
+		extraTimeLine := ""
+		if len(captionLines) > 0 {
+			for _, bl := range badgeLines {
+				pad := maxLineW - lipgloss.Width(bl)
+				if pad < 0 {
+					pad = 0
+				}
+				line := badgeStyle.Render(bl)
+				if pad > 0 {
+					line += bubblePadStyle.Render(strings.Repeat(" ", pad))
+				}
+				allLines = append(allLines, line)
+			}
+
+			lastIdx := len(captionLines) - 1
+			lastLine := captionLines[lastIdx]
+			lastLineW := lipgloss.Width(lastLine)
+			if lastLineW+2+timeW <= maxLineW {
+				pad := maxLineW - lastLineW - timeW
+				captionLines[lastIdx] = lastLine + strings.Repeat(" ", pad) + timeMeta
+			} else if lastLineW+2+timeW <= contentW {
+				newMax := lastLineW + 2 + timeW
+				pad := newMax - lastLineW - timeW
+				captionLines[lastIdx] = lastLine + strings.Repeat(" ", pad) + timeMeta
+				maxLineW = newMax
+			} else {
+				pad := maxLineW - timeW
+				if pad < 0 {
+					pad = 0
+				}
+				extraTimeLine = strings.Repeat(" ", pad) + timeMeta
+			}
+			allLines = append(allLines, captionLines...)
+		} else if len(badgeLines) > 0 {
+			for i, bl := range badgeLines {
+				blW := lipgloss.Width(bl)
+				if i == len(badgeLines)-1 {
+					if blW+2+timeW <= maxLineW {
+						pad := maxLineW - blW - timeW
+						allLines = append(allLines, badgeStyle.Render(bl)+bubblePadStyle.Render(strings.Repeat(" ", pad))+timeMeta)
+					} else if blW+2+timeW <= contentW {
+						newMax := blW + 2 + timeW
+						pad := newMax - blW - timeW
+						allLines = append(allLines, badgeStyle.Render(bl)+bubblePadStyle.Render(strings.Repeat(" ", pad))+timeMeta)
+						maxLineW = newMax
+					} else {
+						pad := maxLineW - blW
+						if pad < 0 {
+							pad = 0
+						}
+						line := badgeStyle.Render(bl)
+						if pad > 0 {
+							line += bubblePadStyle.Render(strings.Repeat(" ", pad))
+						}
+						allLines = append(allLines, line)
+						tPad := maxLineW - timeW
+						if tPad < 0 {
+							tPad = 0
+						}
+						extraTimeLine = strings.Repeat(" ", tPad) + timeMeta
+					}
+				} else {
+					pad := maxLineW - blW
+					if pad < 0 {
+						pad = 0
+					}
+					line := badgeStyle.Render(bl)
+					if pad > 0 {
+						line += bubblePadStyle.Render(strings.Repeat(" ", pad))
+					}
+					allLines = append(allLines, line)
+				}
+			}
+		} else {
+			tPad := maxLineW - timeW
+			if tPad < 0 {
+				tPad = 0
+			}
+			extraTimeLine = strings.Repeat(" ", tPad) + timeMeta
+		}
+
+		if extraTimeLine != "" {
+			allLines = append(allLines, extraTimeLine)
+		}
+
+		joined := strings.Join(allLines, "\n")
+		if isFromMe {
+			return styles.SentMessageBubble.Render(joined)
+		}
+		return styles.RecvMessageBubble.Render(joined)
+	}
 
 	// Quebra o texto respeitando a largura máxima do balão
 	rawParagraphs := strings.Split(msg.Text, "\n")

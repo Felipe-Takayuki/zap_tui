@@ -11,7 +11,16 @@ func RenderFooter(width int) string {
 	}
 
 	var shortcuts string
-	if width >= 115 {
+	if width >= 135 {
+		shortcuts = renderKey("[Tab]", "Foco") + "  •  " +
+			renderKey("[/|^F]", "Buscar") + "  •  " +
+			renderKey("[1-4/←/→]", "Abas") + "  •  " +
+			renderKey("[↑/↓]", "Navegar") + "  •  " +
+			renderKey("[o|/ver]", "Mídia") + "  •  " +
+			renderKey("[Enter]", "Abrir/Enviar") + "  •  " +
+			renderKey("[Esc]", "Lista") + "  •  " +
+			renderKey("[Ctrl+C]", "Sair")
+	} else if width >= 115 {
 		shortcuts = renderKey("[Tab]", "Foco") + "  •  " +
 			renderKey("[/|^F]", "Buscar") + "  •  " +
 			renderKey("[1-4/←/→]", "Abas") + "  •  " +

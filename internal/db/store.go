@@ -60,7 +60,21 @@ func (s *Store) migrate() error {
 		status TEXT NOT NULL DEFAULT 'SENT',
 		reply_to_id TEXT NOT NULL DEFAULT '',
 		reply_to_sender TEXT NOT NULL DEFAULT '',
-		reply_to_text TEXT NOT NULL DEFAULT ''
+		reply_to_text TEXT NOT NULL DEFAULT '',
+		media_type TEXT NOT NULL DEFAULT '',
+		media_mimetype TEXT NOT NULL DEFAULT '',
+		media_direct_path TEXT NOT NULL DEFAULT '',
+		media_url TEXT NOT NULL DEFAULT '',
+		media_key BLOB,
+		media_file_sha256 BLOB,
+		media_file_enc_sha256 BLOB,
+		media_file_length INTEGER NOT NULL DEFAULT 0,
+		media_width INTEGER NOT NULL DEFAULT 0,
+		media_height INTEGER NOT NULL DEFAULT 0,
+		media_seconds INTEGER NOT NULL DEFAULT 0,
+		media_is_animated BOOLEAN NOT NULL DEFAULT 0,
+		media_thumbnail BLOB,
+		media_local_path TEXT NOT NULL DEFAULT ''
 	);
 	CREATE INDEX IF NOT EXISTS idx_messages_chat_ts ON local_messages(chat_jid, timestamp);
 	`
@@ -75,6 +89,22 @@ func (s *Store) migrate() error {
 	_, _ = s.db.Exec(`ALTER TABLE local_messages ADD COLUMN reply_to_id TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE local_messages ADD COLUMN reply_to_sender TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE local_messages ADD COLUMN reply_to_text TEXT NOT NULL DEFAULT ''`)
+
+	// Adiciona colunas de metadados e cache de mídia caso local_messages já existisse sem elas
+	_, _ = s.db.Exec(`ALTER TABLE local_messages ADD COLUMN media_type TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE local_messages ADD COLUMN media_mimetype TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE local_messages ADD COLUMN media_direct_path TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE local_messages ADD COLUMN media_url TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE local_messages ADD COLUMN media_key BLOB`)
+	_, _ = s.db.Exec(`ALTER TABLE local_messages ADD COLUMN media_file_sha256 BLOB`)
+	_, _ = s.db.Exec(`ALTER TABLE local_messages ADD COLUMN media_file_enc_sha256 BLOB`)
+	_, _ = s.db.Exec(`ALTER TABLE local_messages ADD COLUMN media_file_length INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE local_messages ADD COLUMN media_width INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE local_messages ADD COLUMN media_height INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE local_messages ADD COLUMN media_seconds INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE local_messages ADD COLUMN media_is_animated BOOLEAN NOT NULL DEFAULT 0`)
+	_, _ = s.db.Exec(`ALTER TABLE local_messages ADD COLUMN media_thumbnail BLOB`)
+	_, _ = s.db.Exec(`ALTER TABLE local_messages ADD COLUMN media_local_path TEXT NOT NULL DEFAULT ''`)
 
 	// Limpa contatos vazios fantasmas gerados em versões anteriores (sem mensagens e com timestamp zerado)
 	_, _ = s.db.Exec(`DELETE FROM local_chats WHERE (last_message IS NULL OR last_message = '') AND (last_message_time <= '1971-01-01' OR last_message_time LIKE '0001-01-01%')`)
@@ -667,8 +697,15 @@ func (s *Store) SaveMessage(msg *Message) error {
 	chatJID := s.canonicalizeJIDUnlocked(msg.ChatJID)
 	senderJID := s.canonicalizeJIDUnlocked(msg.SenderJID)
 	query := `
-	INSERT INTO local_messages (id, chat_jid, sender_jid, sender_name, text, timestamp, is_from_me, status, reply_to_id, reply_to_sender, reply_to_text)
-	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	INSERT INTO local_messages (
+		id, chat_jid, sender_jid, sender_name, text, timestamp, is_from_me, status,
+		reply_to_id, reply_to_sender, reply_to_text,
+		media_type, media_mimetype, media_direct_path, media_url,
+		media_key, media_file_sha256, media_file_enc_sha256,
+		media_file_length, media_width, media_height, media_seconds, media_is_animated,
+		media_thumbnail, media_local_path
+	)
+	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	ON CONFLICT(id) DO UPDATE SET
 		chat_jid = excluded.chat_jid,
 		sender_jid = excluded.sender_jid,
@@ -679,9 +716,31 @@ func (s *Store) SaveMessage(msg *Message) error {
 		status = excluded.status,
 		reply_to_id = CASE WHEN excluded.reply_to_id != '' THEN excluded.reply_to_id ELSE local_messages.reply_to_id END,
 		reply_to_sender = CASE WHEN excluded.reply_to_sender != '' THEN excluded.reply_to_sender ELSE local_messages.reply_to_sender END,
-		reply_to_text = CASE WHEN excluded.reply_to_text != '' THEN excluded.reply_to_text ELSE local_messages.reply_to_text END
+		reply_to_text = CASE WHEN excluded.reply_to_text != '' THEN excluded.reply_to_text ELSE local_messages.reply_to_text END,
+		media_type = CASE WHEN excluded.media_type != '' THEN excluded.media_type ELSE local_messages.media_type END,
+		media_mimetype = CASE WHEN excluded.media_mimetype != '' THEN excluded.media_mimetype ELSE local_messages.media_mimetype END,
+		media_direct_path = CASE WHEN excluded.media_direct_path != '' THEN excluded.media_direct_path ELSE local_messages.media_direct_path END,
+		media_url = CASE WHEN excluded.media_url != '' THEN excluded.media_url ELSE local_messages.media_url END,
+		media_key = CASE WHEN excluded.media_key IS NOT NULL AND length(excluded.media_key) > 0 THEN excluded.media_key ELSE local_messages.media_key END,
+		media_file_sha256 = CASE WHEN excluded.media_file_sha256 IS NOT NULL AND length(excluded.media_file_sha256) > 0 THEN excluded.media_file_sha256 ELSE local_messages.media_file_sha256 END,
+		media_file_enc_sha256 = CASE WHEN excluded.media_file_enc_sha256 IS NOT NULL AND length(excluded.media_file_enc_sha256) > 0 THEN excluded.media_file_enc_sha256 ELSE local_messages.media_file_enc_sha256 END,
+		media_file_length = CASE WHEN excluded.media_file_length != 0 THEN excluded.media_file_length ELSE local_messages.media_file_length END,
+		media_width = CASE WHEN excluded.media_width != 0 THEN excluded.media_width ELSE local_messages.media_width END,
+		media_height = CASE WHEN excluded.media_height != 0 THEN excluded.media_height ELSE local_messages.media_height END,
+		media_seconds = CASE WHEN excluded.media_seconds != 0 THEN excluded.media_seconds ELSE local_messages.media_seconds END,
+		media_is_animated = CASE WHEN excluded.media_is_animated != 0 THEN excluded.media_is_animated ELSE local_messages.media_is_animated END,
+		media_thumbnail = CASE WHEN excluded.media_thumbnail IS NOT NULL AND length(excluded.media_thumbnail) > 0 THEN excluded.media_thumbnail ELSE local_messages.media_thumbnail END,
+		media_local_path = CASE WHEN excluded.media_local_path != '' THEN excluded.media_local_path ELSE local_messages.media_local_path END
 	`
-	_, err := s.db.Exec(query, msg.ID, chatJID, senderJID, msg.SenderName, msg.Text, msg.Timestamp, msg.IsFromMe, msg.Status, msg.ReplyToID, msg.ReplyToSender, msg.ReplyToText)
+	_, err := s.db.Exec(
+		query,
+		msg.ID, chatJID, senderJID, msg.SenderName, msg.Text, msg.Timestamp, msg.IsFromMe, msg.Status,
+		msg.ReplyToID, msg.ReplyToSender, msg.ReplyToText,
+		msg.MediaType, msg.MediaMimeType, msg.MediaDirectPath, msg.MediaURL,
+		msg.MediaKey, msg.MediaFileSHA256, msg.MediaFileEncSHA256,
+		int64(msg.MediaFileLength), msg.MediaWidth, msg.MediaHeight, msg.MediaSeconds, msg.MediaIsAnimated,
+		msg.MediaThumbnail, msg.MediaLocalPath,
+	)
 	return err
 }
 
@@ -700,8 +759,15 @@ func (s *Store) SaveMessagesBatch(msgs []*Message) error {
 	defer func() { _ = tx.Rollback() }()
 
 	stmt, err := tx.Prepare(`
-	INSERT INTO local_messages (id, chat_jid, sender_jid, sender_name, text, timestamp, is_from_me, status, reply_to_id, reply_to_sender, reply_to_text)
-	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	INSERT INTO local_messages (
+		id, chat_jid, sender_jid, sender_name, text, timestamp, is_from_me, status,
+		reply_to_id, reply_to_sender, reply_to_text,
+		media_type, media_mimetype, media_direct_path, media_url,
+		media_key, media_file_sha256, media_file_enc_sha256,
+		media_file_length, media_width, media_height, media_seconds, media_is_animated,
+		media_thumbnail, media_local_path
+	)
+	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	ON CONFLICT(id) DO UPDATE SET
 		chat_jid = excluded.chat_jid,
 		sender_jid = excluded.sender_jid,
@@ -712,7 +778,21 @@ func (s *Store) SaveMessagesBatch(msgs []*Message) error {
 		status = excluded.status,
 		reply_to_id = CASE WHEN excluded.reply_to_id != '' THEN excluded.reply_to_id ELSE local_messages.reply_to_id END,
 		reply_to_sender = CASE WHEN excluded.reply_to_sender != '' THEN excluded.reply_to_sender ELSE local_messages.reply_to_sender END,
-		reply_to_text = CASE WHEN excluded.reply_to_text != '' THEN excluded.reply_to_text ELSE local_messages.reply_to_text END
+		reply_to_text = CASE WHEN excluded.reply_to_text != '' THEN excluded.reply_to_text ELSE local_messages.reply_to_text END,
+		media_type = CASE WHEN excluded.media_type != '' THEN excluded.media_type ELSE local_messages.media_type END,
+		media_mimetype = CASE WHEN excluded.media_mimetype != '' THEN excluded.media_mimetype ELSE local_messages.media_mimetype END,
+		media_direct_path = CASE WHEN excluded.media_direct_path != '' THEN excluded.media_direct_path ELSE local_messages.media_direct_path END,
+		media_url = CASE WHEN excluded.media_url != '' THEN excluded.media_url ELSE local_messages.media_url END,
+		media_key = CASE WHEN excluded.media_key IS NOT NULL AND length(excluded.media_key) > 0 THEN excluded.media_key ELSE local_messages.media_key END,
+		media_file_sha256 = CASE WHEN excluded.media_file_sha256 IS NOT NULL AND length(excluded.media_file_sha256) > 0 THEN excluded.media_file_sha256 ELSE local_messages.media_file_sha256 END,
+		media_file_enc_sha256 = CASE WHEN excluded.media_file_enc_sha256 IS NOT NULL AND length(excluded.media_file_enc_sha256) > 0 THEN excluded.media_file_enc_sha256 ELSE local_messages.media_file_enc_sha256 END,
+		media_file_length = CASE WHEN excluded.media_file_length != 0 THEN excluded.media_file_length ELSE local_messages.media_file_length END,
+		media_width = CASE WHEN excluded.media_width != 0 THEN excluded.media_width ELSE local_messages.media_width END,
+		media_height = CASE WHEN excluded.media_height != 0 THEN excluded.media_height ELSE local_messages.media_height END,
+		media_seconds = CASE WHEN excluded.media_seconds != 0 THEN excluded.media_seconds ELSE local_messages.media_seconds END,
+		media_is_animated = CASE WHEN excluded.media_is_animated != 0 THEN excluded.media_is_animated ELSE local_messages.media_is_animated END,
+		media_thumbnail = CASE WHEN excluded.media_thumbnail IS NOT NULL AND length(excluded.media_thumbnail) > 0 THEN excluded.media_thumbnail ELSE local_messages.media_thumbnail END,
+		media_local_path = CASE WHEN excluded.media_local_path != '' THEN excluded.media_local_path ELSE local_messages.media_local_path END
 	`)
 	if err != nil {
 		return err
@@ -725,7 +805,14 @@ func (s *Store) SaveMessagesBatch(msgs []*Message) error {
 		}
 		chatJID := s.canonicalizeJIDUnlocked(msg.ChatJID)
 		senderJID := s.canonicalizeJIDUnlocked(msg.SenderJID)
-		if _, err := stmt.Exec(msg.ID, chatJID, senderJID, msg.SenderName, msg.Text, msg.Timestamp, msg.IsFromMe, msg.Status, msg.ReplyToID, msg.ReplyToSender, msg.ReplyToText); err != nil {
+		if _, err := stmt.Exec(
+			msg.ID, chatJID, senderJID, msg.SenderName, msg.Text, msg.Timestamp, msg.IsFromMe, msg.Status,
+			msg.ReplyToID, msg.ReplyToSender, msg.ReplyToText,
+			msg.MediaType, msg.MediaMimeType, msg.MediaDirectPath, msg.MediaURL,
+			msg.MediaKey, msg.MediaFileSHA256, msg.MediaFileEncSHA256,
+			int64(msg.MediaFileLength), msg.MediaWidth, msg.MediaHeight, msg.MediaSeconds, msg.MediaIsAnimated,
+			msg.MediaThumbnail, msg.MediaLocalPath,
+		); err != nil {
 			return err
 		}
 	}
@@ -741,10 +828,18 @@ func (s *Store) GetMessages(chatJID string, limit int) ([]*Message, error) {
 	chatJID = s.canonicalizeJIDUnlocked(chatJID)
 	query := `
 	SELECT id, chat_jid, sender_jid, COALESCE(sender_name, ''), text, timestamp, is_from_me, status,
-		COALESCE(reply_to_id, ''), COALESCE(reply_to_sender, ''), COALESCE(reply_to_text, '')
+		COALESCE(reply_to_id, ''), COALESCE(reply_to_sender, ''), COALESCE(reply_to_text, ''),
+		COALESCE(media_type, ''), COALESCE(media_mimetype, ''), COALESCE(media_direct_path, ''), COALESCE(media_url, ''),
+		media_key, media_file_sha256, media_file_enc_sha256,
+		COALESCE(media_file_length, 0), COALESCE(media_width, 0), COALESCE(media_height, 0), COALESCE(media_seconds, 0), COALESCE(media_is_animated, 0),
+		media_thumbnail, COALESCE(media_local_path, '')
 	FROM (
 		SELECT id, chat_jid, sender_jid, sender_name, text, timestamp, is_from_me, status,
-			reply_to_id, reply_to_sender, reply_to_text
+			reply_to_id, reply_to_sender, reply_to_text,
+			media_type, media_mimetype, media_direct_path, media_url,
+			media_key, media_file_sha256, media_file_enc_sha256,
+			media_file_length, media_width, media_height, media_seconds, media_is_animated,
+			media_thumbnail, media_local_path
 		FROM local_messages
 		WHERE chat_jid = ?
 		ORDER BY timestamp DESC
@@ -761,9 +856,18 @@ func (s *Store) GetMessages(chatJID string, limit int) ([]*Message, error) {
 	var messages []*Message
 	for rows.Next() {
 		var m Message
-		if err := rows.Scan(&m.ID, &m.ChatJID, &m.SenderJID, &m.SenderName, &m.Text, &m.Timestamp, &m.IsFromMe, &m.Status, &m.ReplyToID, &m.ReplyToSender, &m.ReplyToText); err != nil {
+		var fileLen int64
+		if err := rows.Scan(
+			&m.ID, &m.ChatJID, &m.SenderJID, &m.SenderName, &m.Text, &m.Timestamp, &m.IsFromMe, &m.Status,
+			&m.ReplyToID, &m.ReplyToSender, &m.ReplyToText,
+			&m.MediaType, &m.MediaMimeType, &m.MediaDirectPath, &m.MediaURL,
+			&m.MediaKey, &m.MediaFileSHA256, &m.MediaFileEncSHA256,
+			&fileLen, &m.MediaWidth, &m.MediaHeight, &m.MediaSeconds, &m.MediaIsAnimated,
+			&m.MediaThumbnail, &m.MediaLocalPath,
+		); err != nil {
 			return nil, err
 		}
+		m.MediaFileLength = uint64(fileLen)
 		messages = append(messages, &m)
 	}
 	return messages, nil
@@ -776,18 +880,31 @@ func (s *Store) GetOldestMessage(chatJID string) (*Message, error) {
 
 	chatJID = s.canonicalizeJIDUnlocked(chatJID)
 	var m Message
+	var fileLen int64
 	query := `
 	SELECT id, chat_jid, sender_jid, COALESCE(sender_name, ''), text, timestamp, is_from_me, status,
-		COALESCE(reply_to_id, ''), COALESCE(reply_to_sender, ''), COALESCE(reply_to_text, '')
+		COALESCE(reply_to_id, ''), COALESCE(reply_to_sender, ''), COALESCE(reply_to_text, ''),
+		COALESCE(media_type, ''), COALESCE(media_mimetype, ''), COALESCE(media_direct_path, ''), COALESCE(media_url, ''),
+		media_key, media_file_sha256, media_file_enc_sha256,
+		COALESCE(media_file_length, 0), COALESCE(media_width, 0), COALESCE(media_height, 0), COALESCE(media_seconds, 0), COALESCE(media_is_animated, 0),
+		media_thumbnail, COALESCE(media_local_path, '')
 	FROM local_messages
 	WHERE chat_jid = ?
 	ORDER BY timestamp ASC
 	LIMIT 1
 	`
-	err := s.db.QueryRow(query, chatJID).Scan(&m.ID, &m.ChatJID, &m.SenderJID, &m.SenderName, &m.Text, &m.Timestamp, &m.IsFromMe, &m.Status, &m.ReplyToID, &m.ReplyToSender, &m.ReplyToText)
+	err := s.db.QueryRow(query, chatJID).Scan(
+		&m.ID, &m.ChatJID, &m.SenderJID, &m.SenderName, &m.Text, &m.Timestamp, &m.IsFromMe, &m.Status,
+		&m.ReplyToID, &m.ReplyToSender, &m.ReplyToText,
+		&m.MediaType, &m.MediaMimeType, &m.MediaDirectPath, &m.MediaURL,
+		&m.MediaKey, &m.MediaFileSHA256, &m.MediaFileEncSHA256,
+		&fileLen, &m.MediaWidth, &m.MediaHeight, &m.MediaSeconds, &m.MediaIsAnimated,
+		&m.MediaThumbnail, &m.MediaLocalPath,
+	)
 	if err != nil {
 		return nil, err
 	}
+	m.MediaFileLength = uint64(fileLen)
 	return &m, nil
 }
 
@@ -797,18 +914,47 @@ func (s *Store) GetMessageByID(msgID string) (*Message, error) {
 	defer s.mu.RUnlock()
 
 	var m Message
+	var fileLen int64
 	query := `
 	SELECT id, chat_jid, sender_jid, COALESCE(sender_name, ''), text, timestamp, is_from_me, status,
-		COALESCE(reply_to_id, ''), COALESCE(reply_to_sender, ''), COALESCE(reply_to_text, '')
+		COALESCE(reply_to_id, ''), COALESCE(reply_to_sender, ''), COALESCE(reply_to_text, ''),
+		COALESCE(media_type, ''), COALESCE(media_mimetype, ''), COALESCE(media_direct_path, ''), COALESCE(media_url, ''),
+		media_key, media_file_sha256, media_file_enc_sha256,
+		COALESCE(media_file_length, 0), COALESCE(media_width, 0), COALESCE(media_height, 0), COALESCE(media_seconds, 0), COALESCE(media_is_animated, 0),
+		media_thumbnail, COALESCE(media_local_path, '')
 	FROM local_messages
 	WHERE id = ?
 	LIMIT 1
 	`
-	err := s.db.QueryRow(query, msgID).Scan(&m.ID, &m.ChatJID, &m.SenderJID, &m.SenderName, &m.Text, &m.Timestamp, &m.IsFromMe, &m.Status, &m.ReplyToID, &m.ReplyToSender, &m.ReplyToText)
+	err := s.db.QueryRow(query, msgID).Scan(
+		&m.ID, &m.ChatJID, &m.SenderJID, &m.SenderName, &m.Text, &m.Timestamp, &m.IsFromMe, &m.Status,
+		&m.ReplyToID, &m.ReplyToSender, &m.ReplyToText,
+		&m.MediaType, &m.MediaMimeType, &m.MediaDirectPath, &m.MediaURL,
+		&m.MediaKey, &m.MediaFileSHA256, &m.MediaFileEncSHA256,
+		&fileLen, &m.MediaWidth, &m.MediaHeight, &m.MediaSeconds, &m.MediaIsAnimated,
+		&m.MediaThumbnail, &m.MediaLocalPath,
+	)
 	if err != nil {
 		return nil, err
 	}
+	m.MediaFileLength = uint64(fileLen)
 	return &m, nil
+}
+
+// UpdateMessageMediaCache atualiza o caminho local em cache e/ou thumbnail de uma mensagem
+// preservando valores existentes quando os argumentos vierem vazios
+func (s *Store) UpdateMessageMediaCache(msgID, localPath string, thumbnail []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	_, err := s.db.Exec(`
+		UPDATE local_messages
+		SET
+			media_local_path = CASE WHEN ? != '' THEN ? ELSE media_local_path END,
+			media_thumbnail = CASE WHEN ? IS NOT NULL AND length(?) > 0 THEN ? ELSE media_thumbnail END
+		WHERE id = ?
+	`, localPath, localPath, thumbnail, thumbnail, thumbnail, msgID)
+	return err
 }
 
 // UpdateChatName atualiza o nome de exibição de um contato/chat

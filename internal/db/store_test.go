@@ -1,8 +1,11 @@
 package db
 
 import (
+	"bytes"
+	"database/sql"
 	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -870,5 +873,263 @@ func TestStore_ReplyMetadataAndGetMessageByID(t *testing.T) {
 	}
 	if got2.ReplyToID != "MSG-REPLY-1" || got2.ReplyToSender != "Alice" || got2.ReplyToText != "Respondendo via SaveMessage" {
 		t.Errorf("SaveMessagesBatch sem ReplyTo* não preservou metadados: %+v", got2)
+	}
+}
+
+func TestStore_MediaMetadataAndCache(t *testing.T) {
+	tempDB := filepath.Join(t.TempDir(), "test_media.sqlite")
+
+	// 1. Cria um banco legado sem as colunas media_* para validar migração retrocompatível
+	legacyDB, err := sql.Open("sqlite", fmt.Sprintf("file:%s", tempDB))
+	if err != nil {
+		t.Fatalf("falha ao criar banco legado: %v", err)
+	}
+	_, err = legacyDB.Exec(`
+		CREATE TABLE local_messages (
+			id TEXT PRIMARY KEY,
+			chat_jid TEXT NOT NULL,
+			sender_jid TEXT NOT NULL,
+			sender_name TEXT,
+			text TEXT NOT NULL,
+			timestamp DATETIME NOT NULL,
+			is_from_me BOOLEAN NOT NULL DEFAULT 0,
+			status TEXT NOT NULL DEFAULT 'SENT',
+			reply_to_id TEXT NOT NULL DEFAULT '',
+			reply_to_sender TEXT NOT NULL DEFAULT '',
+			reply_to_text TEXT NOT NULL DEFAULT ''
+		);
+		INSERT INTO local_messages (id, chat_jid, sender_jid, sender_name, text, timestamp, is_from_me, status)
+		VALUES ('LEGACY-1', '5511999998888@s.whatsapp.net', '5511999998888@s.whatsapp.net', 'Alice', 'Antiga', '2026-01-01 10:00:00+00:00', 0, 'DELIVERED');
+	`)
+	if err != nil {
+		_ = legacyDB.Close()
+		t.Fatalf("falha ao popular banco legado: %v", err)
+	}
+	_ = legacyDB.Close()
+
+	store, err := NewStore(tempDB)
+	if err != nil {
+		t.Fatalf("falha ao abrir/migrar banco legado: %v", err)
+	}
+	defer store.Close()
+
+	legacyMsg, err := store.GetMessageByID("LEGACY-1")
+	if err != nil {
+		t.Fatalf("GetMessageByID legado falhou: %v", err)
+	}
+	if legacyMsg.HasMedia() || legacyMsg.CanDownloadMedia() {
+		t.Errorf("mensagem legada não deveria ter mídia: %+v", legacyMsg)
+	}
+
+	// 2. SaveMessage e SaveMessagesBatch com todos os campos de mídia (incluindo BLOBs)
+	chatJID := "5511999998888@s.whatsapp.net"
+	now := time.Now().Truncate(time.Second)
+
+	imgKey := []byte{1, 2, 3, 4, 5, 6, 7, 8}
+	imgSHA := []byte{10, 20, 30, 40}
+	imgEncSHA := []byte{50, 60, 70, 80}
+	imgThumb := []byte{0xFF, 0xD8, 0xFF, 0xE0}
+
+	imgMsg := &Message{
+		ID:                 "MEDIA-IMG-1",
+		ChatJID:            chatJID,
+		SenderJID:          chatJID,
+		SenderName:         "Alice",
+		Text:               "Foto da viagem",
+		Timestamp:          now.Add(-2 * time.Minute),
+		IsFromMe:           false,
+		Status:             "DELIVERED",
+		MediaType:          MediaTypeImage,
+		MediaMimeType:      "image/jpeg",
+		MediaDirectPath:    "/v/t62.7118-24/img1",
+		MediaURL:           "https://mmg.whatsapp.net/img1",
+		MediaKey:           imgKey,
+		MediaFileSHA256:    imgSHA,
+		MediaFileEncSHA256: imgEncSHA,
+		MediaFileLength:    123456,
+		MediaWidth:         1280,
+		MediaHeight:        720,
+		MediaSeconds:       0,
+		MediaIsAnimated:    false,
+		MediaThumbnail:     imgThumb,
+		MediaLocalPath:     "/tmp/cache/img1.jpg",
+	}
+	if err := store.SaveMessage(imgMsg); err != nil {
+		t.Fatalf("SaveMessage mídia falhou: %v", err)
+	}
+
+	vidKey := []byte{9, 8, 7, 6, 5, 4, 3, 2}
+	vidThumb := []byte{0x89, 0x50, 0x4E, 0x47}
+	stickerKey := []byte{11, 22, 33, 44}
+
+	batch := []*Message{
+		{
+			ID:                 "MEDIA-VID-1",
+			ChatJID:            chatJID,
+			SenderJID:          "eu@s.whatsapp.net",
+			SenderName:         "Você",
+			Text:               "Vídeo curto",
+			Timestamp:          now.Add(-1 * time.Minute),
+			IsFromMe:           true,
+			Status:             "SENT",
+			MediaType:          MediaTypeVideo,
+			MediaMimeType:      "video/mp4",
+			MediaDirectPath:    "/v/t62.7161-24/vid1",
+			MediaURL:           "https://mmg.whatsapp.net/vid1",
+			MediaKey:           vidKey,
+			MediaFileSHA256:    []byte{1, 1, 1},
+			MediaFileEncSHA256: []byte{2, 2, 2},
+			MediaFileLength:    987654321,
+			MediaWidth:         1920,
+			MediaHeight:        1080,
+			MediaSeconds:       15,
+			MediaIsAnimated:    true,
+			MediaThumbnail:     vidThumb,
+		},
+		{
+			ID:              "MEDIA-STK-1",
+			ChatJID:         chatJID,
+			SenderJID:       chatJID,
+			SenderName:      "Alice",
+			Text:            "",
+			Timestamp:       now,
+			IsFromMe:        false,
+			Status:          "DELIVERED",
+			MediaType:       MediaTypeSticker,
+			MediaMimeType:   "image/webp",
+			MediaDirectPath: "/v/t62.15575-24/stk1",
+			MediaKey:        stickerKey,
+			MediaWidth:      512,
+			MediaHeight:     512,
+			MediaIsAnimated: true,
+		},
+	}
+	if err := store.SaveMessagesBatch(batch); err != nil {
+		t.Fatalf("SaveMessagesBatch mídia falhou: %v", err)
+	}
+
+	// GetMessages verifica todos os campos
+	msgs, err := store.GetMessages(chatJID, 10)
+	if err != nil {
+		t.Fatalf("GetMessages falhou: %v", err)
+	}
+	if len(msgs) != 4 {
+		t.Fatalf("esperado 4 mensagens, obtido %d", len(msgs))
+	}
+
+	gotImg := msgs[1]
+	if gotImg.ID != "MEDIA-IMG-1" || gotImg.MediaType != MediaTypeImage || gotImg.MediaMimeType != "image/jpeg" ||
+		gotImg.MediaDirectPath != "/v/t62.7118-24/img1" || gotImg.MediaURL != "https://mmg.whatsapp.net/img1" ||
+		!bytes.Equal(gotImg.MediaKey, imgKey) || !bytes.Equal(gotImg.MediaFileSHA256, imgSHA) ||
+		!bytes.Equal(gotImg.MediaFileEncSHA256, imgEncSHA) || gotImg.MediaFileLength != 123456 ||
+		gotImg.MediaWidth != 1280 || gotImg.MediaHeight != 720 ||
+		!bytes.Equal(gotImg.MediaThumbnail, imgThumb) || gotImg.MediaLocalPath != "/tmp/cache/img1.jpg" {
+		t.Errorf("GetMessages retornou campos de imagem inesperados: %+v", gotImg)
+	}
+	if !gotImg.HasMedia() || !gotImg.CanDownloadMedia() {
+		t.Errorf("esperado HasMedia=true e CanDownloadMedia=true para imagem")
+	}
+
+	gotVid := msgs[2]
+	if gotVid.ID != "MEDIA-VID-1" || gotVid.MediaType != MediaTypeVideo || gotVid.MediaFileLength != 987654321 ||
+		gotVid.MediaSeconds != 15 || !gotVid.MediaIsAnimated || !bytes.Equal(gotVid.MediaThumbnail, vidThumb) {
+		t.Errorf("GetMessages retornou campos de vídeo inesperados: %+v", gotVid)
+	}
+
+	// GetOldestMessage com mídia (torna MEDIA-OLDEST a mais antiga)
+	oldestMedia := &Message{
+		ID:              "MEDIA-OLDEST",
+		ChatJID:         chatJID,
+		SenderJID:       chatJID,
+		Text:            "Mais antiga com figurinha",
+		Timestamp:       time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC),
+		Status:          "DELIVERED",
+		MediaType:       MediaTypeSticker,
+		MediaMimeType:   "image/webp",
+		MediaKey:        stickerKey,
+		MediaFileLength: 4242,
+		MediaIsAnimated: true,
+	}
+	if err := store.SaveMessage(oldestMedia); err != nil {
+		t.Fatalf("SaveMessage oldestMedia falhou: %v", err)
+	}
+	gotOldest, err := store.GetOldestMessage(chatJID)
+	if err != nil {
+		t.Fatalf("GetOldestMessage falhou: %v", err)
+	}
+	if gotOldest.ID != "MEDIA-OLDEST" || gotOldest.MediaType != MediaTypeSticker ||
+		!bytes.Equal(gotOldest.MediaKey, stickerKey) || gotOldest.MediaFileLength != 4242 || !gotOldest.MediaIsAnimated {
+		t.Errorf("GetOldestMessage retornou campos de mídia inesperados: %+v", gotOldest)
+	}
+
+	// 3. ON CONFLICT(id) DO UPDATE deve preservar MediaLocalPath, MediaThumbnail e demais metadados
+	syncOverwrite := &Message{
+		ID:        "MEDIA-IMG-1",
+		ChatJID:   chatJID,
+		SenderJID: chatJID,
+		Text:      "Foto da viagem (sync)",
+		Timestamp: imgMsg.Timestamp,
+		Status:    "READ",
+		MediaType: MediaTypeImage,
+	}
+	if err := store.SaveMessage(syncOverwrite); err != nil {
+		t.Fatalf("SaveMessage syncOverwrite falhou: %v", err)
+	}
+	afterOverwrite, err := store.GetMessageByID("MEDIA-IMG-1")
+	if err != nil {
+		t.Fatalf("GetMessageByID após syncOverwrite falhou: %v", err)
+	}
+	if afterOverwrite.Text != "Foto da viagem (sync)" || afterOverwrite.Status != "READ" {
+		t.Errorf("texto/status não atualizados: %+v", afterOverwrite)
+	}
+	if afterOverwrite.MediaLocalPath != "/tmp/cache/img1.jpg" || !bytes.Equal(afterOverwrite.MediaThumbnail, imgThumb) ||
+		!bytes.Equal(afterOverwrite.MediaKey, imgKey) || afterOverwrite.MediaFileLength != 123456 {
+		t.Errorf("upsert sem mídia não preservou cache/metadados: %+v", afterOverwrite)
+	}
+
+	// Mesmo teste via SaveMessagesBatch
+	batchOverwrite := []*Message{
+		{
+			ID:        "MEDIA-VID-1",
+			ChatJID:   chatJID,
+			SenderJID: "eu@s.whatsapp.net",
+			Text:      "Vídeo curto (batch sync)",
+			Timestamp: batch[0].Timestamp,
+			IsFromMe:  true,
+			Status:    "READ",
+		},
+	}
+	if err := store.SaveMessagesBatch(batchOverwrite); err != nil {
+		t.Fatalf("SaveMessagesBatch batchOverwrite falhou: %v", err)
+	}
+	afterBatch, err := store.GetMessageByID("MEDIA-VID-1")
+	if err != nil {
+		t.Fatalf("GetMessageByID após batchOverwrite falhou: %v", err)
+	}
+	if afterBatch.MediaType != MediaTypeVideo || !bytes.Equal(afterBatch.MediaThumbnail, vidThumb) ||
+		!bytes.Equal(afterBatch.MediaKey, vidKey) || !afterBatch.MediaIsAnimated || afterBatch.MediaFileLength != 987654321 {
+		t.Errorf("batch upsert sem mídia não preservou metadados: %+v", afterBatch)
+	}
+
+	// 4. UpdateMessageMediaCache atualiza caminho local e thumbnail sem apagar quando vazio
+	newThumb := []byte{1, 2, 3, 4}
+	if err := store.UpdateMessageMediaCache("MEDIA-STK-1", "/tmp/cache/stk1.webp", newThumb); err != nil {
+		t.Fatalf("UpdateMessageMediaCache falhou: %v", err)
+	}
+	gotStk, err := store.GetMessageByID("MEDIA-STK-1")
+	if err != nil {
+		t.Fatalf("GetMessageByID MEDIA-STK-1 falhou: %v", err)
+	}
+	if gotStk.MediaLocalPath != "/tmp/cache/stk1.webp" || !bytes.Equal(gotStk.MediaThumbnail, newThumb) {
+		t.Errorf("UpdateMessageMediaCache não persistiu valores: %+v", gotStk)
+	}
+
+	// Atualizar somente o path não deve apagar thumbnail existente
+	if err := store.UpdateMessageMediaCache("MEDIA-STK-1", "/tmp/cache/stk1_v2.webp", nil); err != nil {
+		t.Fatalf("UpdateMessageMediaCache (apenas path) falhou: %v", err)
+	}
+	gotStk2, _ := store.GetMessageByID("MEDIA-STK-1")
+	if gotStk2.MediaLocalPath != "/tmp/cache/stk1_v2.webp" || !bytes.Equal(gotStk2.MediaThumbnail, newThumb) {
+		t.Errorf("UpdateMessageMediaCache (apenas path) apagou thumbnail: %+v", gotStk2)
 	}
 }

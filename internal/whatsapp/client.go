@@ -570,7 +570,7 @@ func (c *Client) handleHistorySync(sync *waHistorySync.HistorySync) {
 
 			replyID, replySender, replyText := c.extractReplyMetadata(evtMsg.Message)
 
-			msgsBatch = append(msgsBatch, &db.Message{
+			msg := &db.Message{
 				ID:            evtMsg.Info.ID,
 				ChatJID:       chatJID.String(),
 				SenderJID:     evtMsg.Info.Sender.String(),
@@ -582,7 +582,9 @@ func (c *Client) handleHistorySync(sync *waHistorySync.HistorySync) {
 				ReplyToID:     replyID,
 				ReplyToSender: replySender,
 				ReplyToText:   replyText,
-			})
+			}
+			populateMediaMetadata(msg, evtMsg.Message)
+			msgsBatch = append(msgsBatch, msg)
 			syncedChats[c.store.CanonicalizeJID(chatJID.String())] = struct{}{}
 		}
 
@@ -678,6 +680,7 @@ func (c *Client) handleIncomingMessage(evt *events.Message) {
 		ReplyToSender: replySender,
 		ReplyToText:   replyText,
 	}
+	populateMediaMetadata(msg, evt.Message)
 
 	_ = c.store.SaveMessage(msg)
 	_ = c.store.UpdateChatLastMessage(chatJID, senderName, text, evt.Info.Timestamp, !evt.Info.IsFromMe, isCurrentChat)
@@ -835,7 +838,154 @@ func ParseTargetJID(input string) (types.JID, error) {
 	return types.NewJID(cleaned, types.DefaultUserServer), nil
 }
 
+func unwrapMessage(msg *waE2E.Message) *waE2E.Message {
+	for i := 0; i < 4 && msg != nil; i++ {
+		switch {
+		case msg.GetEphemeralMessage().GetMessage() != nil:
+			msg = msg.GetEphemeralMessage().GetMessage()
+		case msg.GetViewOnceMessage().GetMessage() != nil:
+			msg = msg.GetViewOnceMessage().GetMessage()
+		case msg.GetViewOnceMessageV2().GetMessage() != nil:
+			msg = msg.GetViewOnceMessageV2().GetMessage()
+		case msg.GetViewOnceMessageV2Extension().GetMessage() != nil:
+			msg = msg.GetViewOnceMessageV2Extension().GetMessage()
+		case msg.GetDocumentWithCaptionMessage().GetMessage() != nil:
+			msg = msg.GetDocumentWithCaptionMessage().GetMessage()
+		default:
+			return msg
+		}
+	}
+	return msg
+}
+
+func populateMediaMetadata(dst *db.Message, raw *waE2E.Message) {
+	if dst == nil || raw == nil {
+		return
+	}
+	msg := unwrapMessage(raw)
+	if msg == nil {
+		return
+	}
+
+	switch {
+	case msg.GetImageMessage() != nil:
+		img := msg.GetImageMessage()
+		mime := img.GetMimetype()
+		if mime == "" {
+			mime = "image/jpeg"
+		}
+		dst.MediaType = db.MediaTypeImage
+		dst.MediaMimeType = mime
+		dst.MediaDirectPath = img.GetDirectPath()
+		dst.MediaURL = img.GetURL()
+		dst.MediaKey = img.GetMediaKey()
+		dst.MediaFileSHA256 = img.GetFileSHA256()
+		dst.MediaFileEncSHA256 = img.GetFileEncSHA256()
+		dst.MediaFileLength = img.GetFileLength()
+		dst.MediaWidth = int(img.GetWidth())
+		dst.MediaHeight = int(img.GetHeight())
+		dst.MediaThumbnail = img.GetJPEGThumbnail()
+
+	case msg.GetStickerMessage() != nil:
+		stk := msg.GetStickerMessage()
+		mime := stk.GetMimetype()
+		if mime == "" {
+			mime = "image/webp"
+		}
+		dst.MediaType = db.MediaTypeSticker
+		dst.MediaMimeType = mime
+		dst.MediaDirectPath = stk.GetDirectPath()
+		dst.MediaURL = stk.GetURL()
+		dst.MediaKey = stk.GetMediaKey()
+		dst.MediaFileSHA256 = stk.GetFileSHA256()
+		dst.MediaFileEncSHA256 = stk.GetFileEncSHA256()
+		dst.MediaFileLength = stk.GetFileLength()
+		dst.MediaWidth = int(stk.GetWidth())
+		dst.MediaHeight = int(stk.GetHeight())
+		dst.MediaIsAnimated = stk.GetIsAnimated()
+		dst.MediaThumbnail = stk.GetPngThumbnail()
+
+	case msg.GetVideoMessage() != nil:
+		vid := msg.GetVideoMessage()
+		mime := vid.GetMimetype()
+		if mime == "" {
+			mime = "video/mp4"
+		}
+		dst.MediaType = db.MediaTypeVideo
+		dst.MediaMimeType = mime
+		dst.MediaDirectPath = vid.GetDirectPath()
+		dst.MediaURL = vid.GetURL()
+		dst.MediaKey = vid.GetMediaKey()
+		dst.MediaFileSHA256 = vid.GetFileSHA256()
+		dst.MediaFileEncSHA256 = vid.GetFileEncSHA256()
+		dst.MediaFileLength = vid.GetFileLength()
+		dst.MediaWidth = int(vid.GetWidth())
+		dst.MediaHeight = int(vid.GetHeight())
+		dst.MediaSeconds = int(vid.GetSeconds())
+		dst.MediaIsAnimated = vid.GetGifPlayback()
+		dst.MediaThumbnail = vid.GetJPEGThumbnail()
+	}
+}
+
+// BuildDownloadableMessage reconstrói uma mensagem baixável do whatsmeow a partir dos metadados salvos em db.Message.
+func BuildDownloadableMessage(msg *db.Message) (whatsmeow.DownloadableMessage, error) {
+	if msg == nil || !msg.HasMedia() {
+		return nil, fmt.Errorf("mensagem não possui mídia para download")
+	}
+	if msg.MediaDirectPath == "" || len(msg.MediaKey) == 0 {
+		return nil, fmt.Errorf("metadados de mídia ausentes: mensagem antiga sincronizada antes do suporte a mídias")
+	}
+
+	switch msg.MediaType {
+	case db.MediaTypeImage:
+		return &waE2E.ImageMessage{
+			URL:           proto.String(msg.MediaURL),
+			DirectPath:    proto.String(msg.MediaDirectPath),
+			MediaKey:      msg.MediaKey,
+			FileSHA256:    msg.MediaFileSHA256,
+			FileEncSHA256: msg.MediaFileEncSHA256,
+			FileLength:    proto.Uint64(msg.MediaFileLength),
+			Mimetype:      proto.String(msg.MediaMimeType),
+		}, nil
+	case db.MediaTypeSticker:
+		return &waE2E.StickerMessage{
+			URL:           proto.String(msg.MediaURL),
+			DirectPath:    proto.String(msg.MediaDirectPath),
+			MediaKey:      msg.MediaKey,
+			FileSHA256:    msg.MediaFileSHA256,
+			FileEncSHA256: msg.MediaFileEncSHA256,
+			FileLength:    proto.Uint64(msg.MediaFileLength),
+			Mimetype:      proto.String(msg.MediaMimeType),
+		}, nil
+	case db.MediaTypeVideo:
+		return &waE2E.VideoMessage{
+			URL:           proto.String(msg.MediaURL),
+			DirectPath:    proto.String(msg.MediaDirectPath),
+			MediaKey:      msg.MediaKey,
+			FileSHA256:    msg.MediaFileSHA256,
+			FileEncSHA256: msg.MediaFileEncSHA256,
+			FileLength:    proto.Uint64(msg.MediaFileLength),
+			Mimetype:      proto.String(msg.MediaMimeType),
+		}, nil
+	default:
+		return nil, fmt.Errorf("tipo de mídia não suportado para download: %q", msg.MediaType)
+	}
+}
+
+// DownloadMessageMedia baixa os bytes descriptografados de uma imagem, figurinha ou vídeo do WhatsApp.
+func (c *Client) DownloadMessageMedia(ctx context.Context, msg *db.Message) ([]byte, error) {
+	if c == nil || c.cli == nil || !c.IsConnected() {
+		return nil, fmt.Errorf("websocket desconectado — use Ctrl+R ou /reconnect para reconectar antes de baixar a mídia")
+	}
+	downloadable, err := BuildDownloadableMessage(msg)
+	if err != nil {
+		return nil, err
+	}
+	return c.cli.Download(ctx, downloadable)
+}
+
 func getContextInfo(msg *waE2E.Message) *waE2E.ContextInfo {
+	msg = unwrapMessage(msg)
 	if msg == nil {
 		return nil
 	}
@@ -919,6 +1069,7 @@ func (c *Client) extractReplyMetadata(msg *waE2E.Message) (replyID, replySender,
 }
 
 func extractText(msg *waE2E.Message) string {
+	msg = unwrapMessage(msg)
 	if msg == nil {
 		return ""
 	}

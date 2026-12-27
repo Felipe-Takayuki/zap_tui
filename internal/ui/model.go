@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"zap_tui/internal/clipboard"
 	"zap_tui/internal/db"
+	"zap_tui/internal/media"
 	"zap_tui/internal/ui/components"
 	"zap_tui/internal/ui/views"
 	"zap_tui/internal/whatsapp"
@@ -71,6 +73,17 @@ type MsgReconnectResult struct {
 	Err error
 }
 
+// MsgMediaOpened transporta o resultado assíncrono do download e abertura de uma mídia
+type MsgMediaOpened struct {
+	MessageID  string
+	ChatJID    string
+	LocalPath  string
+	Thumbnail  []byte
+	ViewerName string
+	FromCache  bool
+	Err        error
+}
+
 // Model é o modelo raiz do Bubble Tea
 type Model struct {
 	state   ScreenState
@@ -103,16 +116,35 @@ type Model struct {
 	width  int
 	height int
 
-	clipboard    clipboard.Provider
-	client       *whatsapp.Client
-	store        *db.Store
-	reconnecting bool
-	reconnectFn  func(context.Context) error
+	clipboard        clipboard.Provider
+	mediaCache       *media.Cache
+	mediaOpener      media.Opener
+	mediaDownloader  func(context.Context, *db.Message) ([]byte, error)
+	mediaDownloading map[string]bool
+	client           *whatsapp.Client
+	store            *db.Store
+	reconnecting     bool
+	reconnectFn      func(context.Context) error
 }
 
 // SetClipboard permite injetar um Provider de área de transferência (ex.: em testes)
 func (m *Model) SetClipboard(p clipboard.Provider) {
 	m.clipboard = p
+}
+
+// SetMediaDir configura o diretório de cache local de mídias
+func (m *Model) SetMediaDir(dir string) {
+	m.mediaCache = media.NewCache(dir)
+}
+
+// SetMediaOpener permite injetar um Opener de mídia (ex.: em testes)
+func (m *Model) SetMediaOpener(o media.Opener) {
+	m.mediaOpener = o
+}
+
+// SetMediaDownloader permite injetar a função de download de mídia (ex.: em testes)
+func (m *Model) SetMediaDownloader(fn func(context.Context, *db.Message) ([]byte, error)) {
+	m.mediaDownloader = fn
 }
 
 // NewModel inicializa o modelo da interface
@@ -154,8 +186,10 @@ func NewModel(client *whatsapp.Client, store *db.Store) *Model {
 	}
 
 	var reconnectFn func(context.Context) error
+	var mediaDownloader func(context.Context, *db.Message) ([]byte, error)
 	if client != nil {
 		reconnectFn = client.Reconnect
+		mediaDownloader = client.DownloadMessageMedia
 	}
 
 	m := &Model{
@@ -169,6 +203,10 @@ func NewModel(client *whatsapp.Client, store *db.Store) *Model {
 		vp:                     vp,
 		input:                  ta,
 		clipboard:              clipboard.NewSystemProvider(),
+		mediaCache:             media.NewCache(""),
+		mediaOpener:            media.NewSystemOpener(),
+		mediaDownloader:        mediaDownloader,
+		mediaDownloading:       make(map[string]bool),
 		client:                 client,
 		store:                  store,
 		reconnectFn:            reconnectFn,
@@ -495,6 +533,57 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.status = fmt.Sprintf("📋 %s copiada: %q", msg.Label, msg.Preview)
 		}
 
+	case MsgMediaOpened:
+		delete(m.mediaDownloading, msg.MessageID)
+		canonChat := m.store.CanonicalizeJID(msg.ChatJID)
+		if msg.Err != nil {
+			m.status = fmt.Sprintf("Erro ao abrir mídia: %v", msg.Err)
+			if m.activeChat != nil && m.store.CanonicalizeJID(m.activeChat.JID) == canonChat {
+				m.clearChatCache(m.activeChat.JID)
+				m.refreshViewport()
+			}
+		} else {
+			for _, candidate := range m.messages[canonChat] {
+				if candidate.ID == msg.MessageID {
+					if msg.LocalPath != "" {
+						candidate.MediaLocalPath = msg.LocalPath
+					}
+					if len(msg.Thumbnail) > 0 && len(candidate.MediaThumbnail) == 0 {
+						candidate.MediaThumbnail = msg.Thumbnail
+					}
+					break
+				}
+			}
+			if m.activeChat != nil && m.activeChat.JID != canonChat {
+				for _, candidate := range m.messages[m.activeChat.JID] {
+					if candidate.ID == msg.MessageID {
+						if msg.LocalPath != "" {
+							candidate.MediaLocalPath = msg.LocalPath
+						}
+						if len(msg.Thumbnail) > 0 && len(candidate.MediaThumbnail) == 0 {
+							candidate.MediaThumbnail = msg.Thumbnail
+						}
+						break
+					}
+				}
+			}
+			media.ClearThumbnailCache(msg.MessageID)
+			m.clearChatCache(canonChat)
+			if m.activeChat != nil && m.store.CanonicalizeJID(m.activeChat.JID) == canonChat {
+				m.clearChatCache(m.activeChat.JID)
+				m.refreshViewport()
+			}
+			viewer := msg.ViewerName
+			if viewer == "" {
+				viewer = "visualizador externo"
+			}
+			if msg.FromCache {
+				m.status = fmt.Sprintf("🖼️ Mídia aberta no %s (cache local)", viewer)
+			} else {
+				m.status = fmt.Sprintf("🖼️ Mídia baixada e aberta no %s", viewer)
+			}
+		}
+
 	case tea.KeyMsg:
 		if msg.Paste && m.state == StateChat {
 			clean := clipboard.NormalizeLineEndings(string(msg.Runes))
@@ -749,6 +838,13 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					if m.selectedMsgIdx < len(msgs)-1 {
 						m.selectedMsgIdx++
 						m.refreshViewport()
+					}
+				}
+			case "o", "v", " ":
+				if m.activeChat != nil {
+					msgs := m.messages[m.activeChat.JID]
+					if len(msgs) > 0 && m.selectedMsgIdx >= 0 && m.selectedMsgIdx < len(msgs) {
+						return m, m.openMediaMessage(msgs[m.selectedMsgIdx])
 					}
 				}
 			case "enter":
@@ -1298,7 +1394,7 @@ func (m *Model) refreshViewport() {
 	}
 
 	if effectiveSelIdx >= 0 {
-		rendered, selStart, selEnd := components.RenderMessageHistoryWithSelection(msgs, m.vp.Width, m.activeChat.IsGroup, effectiveSelIdx)
+		rendered, selStart, selEnd := components.RenderMessageHistoryWithMediaState(msgs, m.vp.Width, m.activeChat.IsGroup, effectiveSelIdx, m.mediaDownloading)
 		m.vp.SetContent(rendered)
 		if selStart >= 0 {
 			if selStart < m.vp.YOffset {
@@ -1314,13 +1410,26 @@ func (m *Model) refreshViewport() {
 		return
 	}
 
+	hasActiveDownload := false
+	for _, msg := range msgs {
+		if m.mediaDownloading[msg.ID] {
+			hasActiveDownload = true
+			break
+		}
+	}
+	if hasActiveDownload {
+		rendered, _, _ := components.RenderMessageHistoryWithMediaState(msgs, m.vp.Width, m.activeChat.IsGroup, -1, m.mediaDownloading)
+		m.vp.SetContent(rendered)
+		return
+	}
+
 	cacheKey := fmt.Sprintf("%s:%d", m.activeChat.JID, m.vp.Width)
 	if cached, ok := m.renderedCache[cacheKey]; ok {
 		m.vp.SetContent(cached)
 		return
 	}
 
-	rendered := components.RenderMessageHistory(msgs, m.vp.Width, m.activeChat.IsGroup)
+	rendered, _, _ := components.RenderMessageHistoryWithMediaState(msgs, m.vp.Width, m.activeChat.IsGroup, -1, nil)
 	m.renderedCache[cacheKey] = rendered
 	m.vp.SetContent(rendered)
 }
@@ -1624,8 +1733,17 @@ func (m *Model) handleInputSubmit(inputVal string) tea.Cmd {
 		return m.handleCopyCommand(inputVal)
 	}
 
+	if inputVal == "/ver" || inputVal == "/open" || inputVal == "/abrir" || inputVal == "/view" || inputVal == "/media" ||
+		strings.HasPrefix(inputVal, "/ver ") ||
+		strings.HasPrefix(inputVal, "/open ") ||
+		strings.HasPrefix(inputVal, "/abrir ") ||
+		strings.HasPrefix(inputVal, "/view ") ||
+		strings.HasPrefix(inputVal, "/media ") {
+		return m.handleOpenMediaCommand(inputVal)
+	}
+
 	if inputVal == "/help" || inputVal == "/ajuda" || inputVal == "/?" {
-		m.status = "Comandos: Ctrl+R reconectar (/reconnect) | Ctrl+F buscar | /r [N|r] [msg] | /cancel | /copy [N|r] | /to <núm> <msg> | /find <termo> | /archive | /unarchive | /name <novo nome> | /more (/reload) | /new <núm> | /clear"
+		m.status = "Comandos: Ctrl+R reconectar (/reconnect) | Ctrl+F buscar | /ver [N|r] (/open) ou 'o' no histórico | /r [N|r] [msg] | /cancel | /copy [N|r] | /to <núm> <msg> | /find <termo> | /archive | /unarchive | /name <novo nome> | /more (/reload) | /new <núm> | /clear"
 		return nil
 	}
 
@@ -1791,6 +1909,200 @@ func (m *Model) handleCopyCommand(inputVal string) tea.Cmd {
 	}
 
 	return m.copyClipboardCmd(target.Text, label)
+}
+
+func (m *Model) handleOpenMediaCommand(inputVal string) tea.Cmd {
+	if m.activeChat == nil {
+		m.status = "Nenhuma conversa selecionada para visualizar mídia"
+		return nil
+	}
+	msgs := m.messages[m.activeChat.JID]
+	if len(msgs) == 0 {
+		m.status = "Nenhuma mensagem carregada nesta conversa"
+		return nil
+	}
+
+	fields := strings.Fields(inputVal)
+	arg := ""
+	if len(fields) > 1 {
+		arg = strings.ToLower(fields[1])
+	}
+
+	var target *db.Message
+	switch arg {
+	case "":
+		for i := len(msgs) - 1; i >= 0; i-- {
+			if msgs[i].HasMedia() {
+				target = msgs[i]
+				break
+			}
+		}
+		if target == nil {
+			m.status = "Nenhuma mídia (imagem, figurinha ou vídeo) carregada nesta conversa"
+			return nil
+		}
+	case "r", "recv", "recebida":
+		for i := len(msgs) - 1; i >= 0; i-- {
+			if !msgs[i].IsFromMe && msgs[i].HasMedia() {
+				target = msgs[i]
+				break
+			}
+		}
+		if target == nil {
+			m.status = "Nenhuma mídia recebida carregada nesta conversa"
+			return nil
+		}
+	default:
+		n, err := strconv.Atoi(arg)
+		if err != nil || n < 1 {
+			m.status = fmt.Sprintf("Uso: /ver [N|r] (N deve ser >= 1, recebido: %q)", fields[1])
+			return nil
+		}
+		if n > len(msgs) {
+			m.status = fmt.Sprintf("Índice inválido: #%d (apenas %d mensagens carregadas)", n, len(msgs))
+			return nil
+		}
+		target = msgs[len(msgs)-n]
+		if !target.HasMedia() {
+			m.status = fmt.Sprintf("Mensagem #%d não contém imagem, figurinha ou vídeo", n)
+			return nil
+		}
+	}
+
+	return m.openMediaMessage(target)
+}
+
+func (m *Model) openMediaMessage(target *db.Message) tea.Cmd {
+	if target == nil || !target.HasMedia() {
+		m.status = "A mensagem selecionada não contém imagem, figurinha ou vídeo"
+		return nil
+	}
+	if m.mediaDownloading[target.ID] {
+		m.status = "⏳ Download desta mídia já está em andamento..."
+		return nil
+	}
+
+	cache := m.mediaCache
+	if cache == nil {
+		cache = media.NewCache("")
+		m.mediaCache = cache
+	}
+	opener := m.mediaOpener
+	if opener == nil {
+		opener = media.NewSystemOpener()
+		m.mediaOpener = opener
+	}
+
+	msgCopy := *target
+	chatJID := msgCopy.ChatJID
+	if chatJID == "" && m.activeChat != nil {
+		chatJID = m.activeChat.JID
+	}
+
+	// 1. Verifica cache local primeiro
+	if cachedPath, ok := cache.ResolveCachedPath(&msgCopy); ok {
+		m.status = "🖼️ Abrindo mídia do cache local..."
+		store := m.store
+		return func() tea.Msg {
+			var thumb []byte
+			if len(msgCopy.MediaThumbnail) == 0 {
+				if data, err := os.ReadFile(cachedPath); err == nil {
+					thumb = media.GenerateThumbnailPNG(data, msgCopy.MediaType, cachedPath)
+				}
+			}
+			if store != nil && (msgCopy.MediaLocalPath != cachedPath || len(thumb) > 0) {
+				_ = store.UpdateMessageMediaCache(msgCopy.ID, cachedPath, thumb)
+			}
+			viewer, err := opener.Open(cachedPath, msgCopy.MediaType, msgCopy.MediaIsAnimated)
+			return MsgMediaOpened{
+				MessageID:  msgCopy.ID,
+				ChatJID:    chatJID,
+				LocalPath:  cachedPath,
+				Thumbnail:  thumb,
+				ViewerName: viewer,
+				FromCache:  true,
+				Err:        err,
+			}
+		}
+	}
+
+	// 2. Download sob demanda via WhatsApp
+	if !msgCopy.CanDownloadMedia() {
+		m.status = "Metadados de mídia indisponíveis (mensagem antiga sincronizada antes do suporte a mídias)"
+		return nil
+	}
+
+	downloader := m.mediaDownloader
+	if downloader == nil && m.client != nil {
+		downloader = m.client.DownloadMessageMedia
+	}
+	if downloader == nil {
+		m.status = "Cliente WhatsApp indisponível para baixar mídia"
+		return nil
+	}
+
+	m.mediaDownloading[msgCopy.ID] = true
+	switch msgCopy.MediaType {
+	case db.MediaTypeImage:
+		m.status = "⏳ Baixando foto..."
+	case db.MediaTypeSticker:
+		m.status = "⏳ Baixando figurinha..."
+	case db.MediaTypeVideo:
+		m.status = "⏳ Baixando vídeo..."
+	default:
+		m.status = "⏳ Baixando mídia..."
+	}
+	if m.activeChat != nil {
+		m.clearChatCache(m.activeChat.JID)
+		m.refreshViewport()
+	}
+
+	store := m.store
+	return func() tea.Msg {
+		timeout := 60 * time.Second
+		if msgCopy.MediaType == db.MediaTypeVideo {
+			timeout = 3 * time.Minute
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+
+		data, err := downloader(ctx, &msgCopy)
+		if err != nil {
+			return MsgMediaOpened{
+				MessageID: msgCopy.ID,
+				ChatJID:   chatJID,
+				Err:       err,
+			}
+		}
+
+		localPath, err := cache.Save(&msgCopy, data)
+		if err != nil {
+			return MsgMediaOpened{
+				MessageID: msgCopy.ID,
+				ChatJID:   chatJID,
+				Err:       fmt.Errorf("falha ao salvar mídia no cache local: %w", err),
+			}
+		}
+
+		var thumb []byte
+		if len(msgCopy.MediaThumbnail) == 0 {
+			thumb = media.GenerateThumbnailPNG(data, msgCopy.MediaType, localPath)
+		}
+		if store != nil {
+			_ = store.UpdateMessageMediaCache(msgCopy.ID, localPath, thumb)
+		}
+
+		viewer, err := opener.Open(localPath, msgCopy.MediaType, msgCopy.MediaIsAnimated)
+		return MsgMediaOpened{
+			MessageID:  msgCopy.ID,
+			ChatJID:    chatJID,
+			LocalPath:  localPath,
+			Thumbnail:  thumb,
+			ViewerName: viewer,
+			FromCache:  false,
+			Err:        err,
+		}
+	}
 }
 
 func (m *Model) pasteClipboardCmd(forSearch bool) tea.Cmd {

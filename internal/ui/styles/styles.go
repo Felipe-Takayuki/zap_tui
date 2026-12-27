@@ -170,6 +170,9 @@ var (
 	MessageMetaStyle = lipgloss.NewStyle().
 				Foreground(ColorTextMuted)
 
+	MediaMetaStyle = lipgloss.NewStyle().
+			Foreground(ColorTextMuted)
+
 	TickSentStyle = lipgloss.NewStyle().
 			Foreground(ColorTextMuted)
 
