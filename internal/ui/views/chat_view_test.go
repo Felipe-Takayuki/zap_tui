@@ -23,6 +23,9 @@ func TestChatView_RealGroupsHeight(t *testing.T) {
 	defer store.Close()
 
 	chats, _ := store.GetAllChats()
+	if len(chats) == 0 {
+		t.Skip("session.db has no chats yet")
+	}
 	w, h := 232, 54
 	layout := ComputeLayout(w, h)
 

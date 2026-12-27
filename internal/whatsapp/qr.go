@@ -2,6 +2,7 @@ package whatsapp
 
 import (
 	"bytes"
+	"strings"
 
 	"github.com/mdp/qrterminal/v3"
 )
@@ -16,5 +17,5 @@ func GenerateQRAscii(code string) string {
 		QuietZone:  1,
 	}
 	qrterminal.GenerateWithConfig(code, config)
-	return buf.String()
+	return strings.TrimRight(buf.String(), "\r\n")
 }
