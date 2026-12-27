@@ -13,6 +13,7 @@ import (
 	"zap_tui/internal/db"
 	"zap_tui/internal/media"
 	"zap_tui/internal/ui/components"
+	"zap_tui/internal/ui/styles"
 	"zap_tui/internal/ui/views"
 	"zap_tui/internal/whatsapp"
 
@@ -25,7 +26,10 @@ import (
 	"go.mau.fi/whatsmeow/types"
 )
 
-const initialMessageLimit = 35
+const (
+	initialMessageLimit = 35
+	themeWatchInterval  = 2 * time.Second
+)
 
 // ScreenState define a tela atual sendo renderizada
 type ScreenState int
@@ -84,6 +88,15 @@ type MsgMediaOpened struct {
 	Err        error
 }
 
+// MsgThemeWatchTick dispara a checagem periódica de alteração no tema do sistema
+type MsgThemeWatchTick struct{}
+
+// MsgSystemThemeChanged transporta uma nova paleta detectada automaticamente no sistema
+type MsgSystemThemeChanged struct {
+	Palette     styles.Palette
+	Fingerprint string
+}
+
 // Model é o modelo raiz do Bubble Tea
 type Model struct {
 	state   ScreenState
@@ -116,15 +129,18 @@ type Model struct {
 	width  int
 	height int
 
-	clipboard        clipboard.Provider
-	mediaCache       *media.Cache
-	mediaOpener      media.Opener
-	mediaDownloader  func(context.Context, *db.Message) ([]byte, error)
-	mediaDownloading map[string]bool
-	client           *whatsapp.Client
-	store            *db.Store
-	reconnecting     bool
-	reconnectFn      func(context.Context) error
+	clipboard         clipboard.Provider
+	mediaCache        *media.Cache
+	mediaOpener       media.Opener
+	mediaDownloader   func(context.Context, *db.Message) ([]byte, error)
+	mediaDownloading  map[string]bool
+	themeMode         string
+	themeFingerprint  string
+	themeWatchEnabled bool
+	client            *whatsapp.Client
+	store             *db.Store
+	reconnecting      bool
+	reconnectFn       func(context.Context) error
 }
 
 // SetClipboard permite injetar um Provider de área de transferência (ex.: em testes)
@@ -145,6 +161,68 @@ func (m *Model) SetMediaOpener(o media.Opener) {
 // SetMediaDownloader permite injetar a função de download de mídia (ex.: em testes)
 func (m *Model) SetMediaDownloader(fn func(context.Context, *db.Message) ([]byte, error)) {
 	m.mediaDownloader = fn
+}
+
+// SetThemeMode resolve e aplica o tema configurado ("system", "whatsapp", "whatsapp-light" ou tema Omarchy).
+func (m *Model) SetThemeMode(mode string) error {
+	normalized := strings.ToLower(strings.TrimSpace(mode))
+	if normalized == "" || normalized == "auto" || normalized == "sistema" {
+		normalized = "system"
+	}
+	p, err := styles.ResolveTheme(normalized)
+	if err != nil {
+		return err
+	}
+	m.themeMode = normalized
+	m.applyPalette(p)
+	if m.themeMode == "system" {
+		m.themeFingerprint = styles.SystemThemeFingerprint()
+		m.themeWatchEnabled = true
+	} else {
+		m.themeFingerprint = ""
+		m.themeWatchEnabled = false
+	}
+	return nil
+}
+
+func (m *Model) applyPalette(p styles.Palette) {
+	styles.ApplyPalette(p)
+	m.syncInputStyles()
+	clear(m.renderedCache)
+	media.ClearThumbnailCache("")
+	m.refreshViewport()
+}
+
+func (m *Model) syncInputStyles() {
+	m.input.FocusedStyle.Text = lipgloss.NewStyle().Foreground(styles.ColorTextPrimary)
+	m.input.BlurredStyle.Text = lipgloss.NewStyle().Foreground(styles.ColorTextPrimary)
+	m.input.FocusedStyle.Placeholder = lipgloss.NewStyle().Foreground(styles.ColorTextMuted)
+	m.input.BlurredStyle.Placeholder = lipgloss.NewStyle().Foreground(styles.ColorTextMuted)
+	m.input.FocusedStyle.Prompt = lipgloss.NewStyle().Foreground(styles.ColorWhatsAppGreen)
+	m.input.BlurredStyle.Prompt = lipgloss.NewStyle().Foreground(styles.ColorTextMuted)
+
+	m.searchInput.TextStyle = lipgloss.NewStyle().Foreground(styles.ColorTextPrimary)
+	m.searchInput.PlaceholderStyle = lipgloss.NewStyle().Foreground(styles.ColorTextMuted)
+	m.searchInput.PromptStyle = lipgloss.NewStyle().Foreground(styles.ColorWhatsAppGreen)
+}
+
+func (m *Model) scheduleThemeWatchCmd() tea.Cmd {
+	return tea.Tick(themeWatchInterval, func(time.Time) tea.Msg {
+		return MsgThemeWatchTick{}
+	})
+}
+
+func checkSystemThemeCmd(lastFingerprint string) tea.Cmd {
+	return func() tea.Msg {
+		fp := styles.SystemThemeFingerprint()
+		if fp == "" || fp == lastFingerprint {
+			return nil
+		}
+		return MsgSystemThemeChanged{
+			Palette:     styles.DetectSystemTheme(),
+			Fingerprint: fp,
+		}
+	}
 }
 
 // NewModel inicializa o modelo da interface
@@ -207,6 +285,7 @@ func NewModel(client *whatsapp.Client, store *db.Store) *Model {
 		mediaOpener:            media.NewSystemOpener(),
 		mediaDownloader:        mediaDownloader,
 		mediaDownloading:       make(map[string]bool),
+		themeMode:              "system",
 		client:                 client,
 		store:                  store,
 		reconnectFn:            reconnectFn,
@@ -241,9 +320,16 @@ func (m *Model) Init() tea.Cmd {
 				m.activeTab = 3
 			}
 		}
-		return tea.Batch(m.selectChat(0, false), textarea.Blink)
+		initCmds := []tea.Cmd{m.selectChat(0, false), textarea.Blink}
+		if m.themeWatchEnabled && m.themeMode == "system" {
+			initCmds = append(initCmds, m.scheduleThemeWatchCmd())
+		}
+		return tea.Batch(initCmds...)
 	}
 
+	if m.themeWatchEnabled && m.themeMode == "system" {
+		return tea.Batch(textarea.Blink, m.scheduleThemeWatchCmd())
+	}
 	return textarea.Blink
 }
 
@@ -531,6 +617,18 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.status = fmt.Sprintf("Erro ao copiar: %v", msg.Err)
 		} else {
 			m.status = fmt.Sprintf("📋 %s copiada: %q", msg.Label, msg.Preview)
+		}
+
+	case MsgThemeWatchTick:
+		if m.themeWatchEnabled && m.themeMode == "system" {
+			cmds = append(cmds, checkSystemThemeCmd(m.themeFingerprint), m.scheduleThemeWatchCmd())
+		}
+
+	case MsgSystemThemeChanged:
+		if m.themeMode == "system" {
+			m.themeFingerprint = msg.Fingerprint
+			m.applyPalette(msg.Palette)
+			cmds = append(cmds, tea.ClearScreen)
 		}
 
 	case MsgMediaOpened:
@@ -1742,8 +1840,14 @@ func (m *Model) handleInputSubmit(inputVal string) tea.Cmd {
 		return m.handleOpenMediaCommand(inputVal)
 	}
 
+	if inputVal == "/theme" || inputVal == "/tema" ||
+		strings.HasPrefix(inputVal, "/theme ") ||
+		strings.HasPrefix(inputVal, "/tema ") {
+		return m.handleThemeCommand(inputVal)
+	}
+
 	if inputVal == "/help" || inputVal == "/ajuda" || inputVal == "/?" {
-		m.status = "Comandos: Ctrl+R reconectar (/reconnect) | Ctrl+F buscar | /ver [N|r] (/open) ou 'o' no histórico | /r [N|r] [msg] | /cancel | /copy [N|r] | /to <núm> <msg> | /find <termo> | /archive | /unarchive | /name <novo nome> | /more (/reload) | /new <núm> | /clear"
+		m.status = "Comandos: Ctrl+R reconectar (/reconnect) | Ctrl+F buscar | /theme [system|whatsapp|list|<nome>] | /ver [N|r] (/open) ou 'o' no histórico | /r [N|r] [msg] | /cancel | /copy [N|r] | /to <núm> <msg> | /find <termo> | /archive | /unarchive | /name <novo nome> | /more (/reload) | /new <núm> | /clear"
 		return nil
 	}
 
@@ -1909,6 +2013,35 @@ func (m *Model) handleCopyCommand(inputVal string) tea.Cmd {
 	}
 
 	return m.copyClipboardCmd(target.Text, label)
+}
+
+func (m *Model) handleThemeCommand(inputVal string) tea.Cmd {
+	fields := strings.Fields(inputVal)
+	if len(fields) <= 1 {
+		cur := styles.CurrentPalette
+		m.status = fmt.Sprintf("🎨 Tema: %s (modo: %s • fonte: %s) | /theme list | system | whatsapp | whatsapp-light | <nome>", cur.Name, m.themeMode, cur.Source)
+		return nil
+	}
+
+	arg := strings.ToLower(strings.TrimSpace(fields[1]))
+	if arg == "list" || arg == "lista" || arg == "ls" {
+		available := styles.ListAvailableThemes()
+		m.status = fmt.Sprintf("🎨 Temas disponíveis: %s", strings.Join(available, ", "))
+		return nil
+	}
+
+	wasWatching := m.themeWatchEnabled
+	if err := m.SetThemeMode(arg); err != nil {
+		m.status = fmt.Sprintf("Erro ao aplicar tema: %v", err)
+		return nil
+	}
+
+	cur := styles.CurrentPalette
+	m.status = fmt.Sprintf("🎨 Tema aplicado: %s (%s)", cur.Name, cur.Source)
+	if m.themeWatchEnabled && !wasWatching {
+		return tea.Batch(tea.ClearScreen, m.scheduleThemeWatchCmd())
+	}
+	return tea.ClearScreen
 }
 
 func (m *Model) handleOpenMediaCommand(inputVal string) tea.Cmd {

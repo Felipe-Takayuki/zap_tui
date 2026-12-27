@@ -55,6 +55,10 @@ func main() {
 	// 5. Inicializa o modelo de interface do Bubble Tea
 	model := ui.NewModel(client, store)
 	model.SetMediaDir(cfg.MediaDir)
+	if err := model.SetThemeMode(cfg.Theme); err != nil {
+		fmt.Fprintf(os.Stderr, "Aviso: tema %q inválido (%v); usando tema do sistema.\n", cfg.Theme, err)
+		_ = model.SetThemeMode("system")
+	}
 
 	// 6. Configura o programa Bubble Tea com modo de tela cheia (AltScreen)
 	p = tea.NewProgram(model, tea.WithAltScreen())

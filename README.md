@@ -62,7 +62,9 @@ zap_tui/
 │   └── ui/
 │       ├── model.go                 # Modelo central do Bubble Tea (Update/View)
 │       ├── styles/
-│       │   └── styles.go            # Paleta de cores (Dark Theme WhatsApp) e Lipgloss
+│       │   ├── styles.go            # Estilos Lipgloss dinâmicos e gerenciamento de tema
+│       │   ├── palette.go           # Paletas de cores, presets e cálculo de contraste WCAG
+│       │   └── system_detect.go     # Detecção automática do tema do sistema e hot-reload
 │       ├── components/
 │       │   ├── header.go            # Barra superior (status de conexão e usuário)
 │       │   ├── footer.go            # Rodapé com legenda de atalhos
@@ -113,12 +115,17 @@ go build -o zap_tui ./cmd/zap_tui
 - `-db <caminho>`: Caminho do arquivo SQLite (padrão: `~/.zap_tui/session.db`).
 - `-media-dir <caminho>`: Diretório de cache local de mídias baixadas sob demanda (padrão: `~/.zap_tui/media`).
 - `-log <caminho>`: Gravar logs de rede do WhatsApp em um arquivo texto (ex: `-log zap.log`).
+- `-theme <modo>`: Define o tema inicial (`system` padrão com detecção automática + hot-reload, `whatsapp`, `whatsapp-light` ou nome de tema Omarchy).
 - `-debug`: Ativa logs detalhados de depuração.
 
 ---
 
 ## ✨ Recursos e Funcionalidades
 
+- **🎨 Adaptação Automática ao Tema do Sistema (com Hot-Reload)**:
+  - Detecta automaticamente a paleta ativa do sistema em ordem de prioridade: `ZAP_THEME_FILE`, **Omarchy** (`~/.config/omarchy/current/colors.sh`), **Alacritty** (`~/.config/alacritty/theme.toml`), **Pywal** (`~/.cache/wal/colors.json`), **GTK 4/3** (`gtk.css`) e fallback Dark/Light do terminal.
+  - Atualiza automaticamente toda a interface (bordas, abas, badges, balões, citações e transparência de figurinhas inline) em tempo real quando o tema do sistema muda, sem precisar reiniciar o `zap_tui`.
+  - Cálculo automático de contraste WCAG para manter legibilidade em qualquer paleta clara ou escura.
 - **🗂️ Abas na Barra Lateral**:
   - Filtre rapidamente entre **Contatos** (1 a 1), **Grupos**, **Todos** e **Arquivados** com contadores numéricos atualizados dinamicamente.
 - **🔍 Busca Interativa de Contatos por Nome**:
@@ -184,6 +191,7 @@ go build -o zap_tui ./cmd/zap_tui
 | `/cancel` ou `/cancelar` | Cancela o modo de resposta citada ativo | `/cancel` |
 | `/more`, `/load` ou `/reload` | Carrega mensagens anteriores do histórico local e, ao atingir o limite local, solicita automaticamente mensagens mais antigas ao celular via WhatsApp (`ON_DEMAND`) | `/more` ou `/reload` |
 | `/reconnect` ou `/reconectar` | Força a reconexão do WebSocket com os servidores do WhatsApp | `/reconnect` |
+| `/theme [system\|whatsapp\|whatsapp-light\|list\|<nome>]` ou `/tema` | Consulta o tema atual, lista os temas disponíveis ou alterna entre o acompanhamento automático do sistema, presets clássicos do WhatsApp e temas instalados do Omarchy | `/theme system` ou `/theme list` |
 | `/help` ou `/ajuda` | Exibe a lista rápida de comandos na barra de status | `/help` |
 | `/clear` | Limpa avisos e restabelece a mensagem de status da barra inferior | `/clear` |
 | `//<texto>` | Envia um texto que começa literalmente com barra | `//comando de bot` |

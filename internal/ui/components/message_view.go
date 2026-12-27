@@ -11,18 +11,10 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
-var groupSenderColors = []lipgloss.Color{
-	lipgloss.Color("#25D366"), // Verde WhatsApp
-	lipgloss.Color("#00A884"), // Teal
-	lipgloss.Color("#34B7F1"), // Azul
-	lipgloss.Color("#FFA938"), // Laranja
-	lipgloss.Color("#FF7B54"), // Coral
-	lipgloss.Color("#E542A3"), // Rosa
-	lipgloss.Color("#9B59B6"), // Roxo
-	lipgloss.Color("#F1C40F"), // Dourado
-}
-
 func getSenderColor(senderJID, senderName string) lipgloss.Color {
+	if len(styles.GroupSenderColors) == 0 {
+		return styles.ColorWhatsAppGreen
+	}
 	key := senderJID
 	if key == "" {
 		key = senderName
@@ -34,7 +26,7 @@ func getSenderColor(senderJID, senderName string) lipgloss.Color {
 	if hash < 0 {
 		hash = -hash
 	}
-	return groupSenderColors[hash%len(groupSenderColors)]
+	return styles.GroupSenderColors[hash%len(styles.GroupSenderColors)]
 }
 
 type messageCluster struct {
@@ -354,10 +346,10 @@ func renderSingleBubble(msg *db.Message, isFromMe bool, isGroup bool, isFirstInC
 	// Renderização especial para mensagens com mídia (imagem, figurinha ou vídeo)
 	if msg.HasMedia() {
 		bubbleBg := styles.ColorRecvBubble
-		bgHex := "#202C33"
+		bgHex := string(styles.ColorRecvBubble)
 		if isFromMe {
 			bubbleBg = styles.ColorSentBubble
-			bgHex = "#005C4B"
+			bgHex = string(styles.ColorSentBubble)
 		}
 
 		maxThumbCols := 28
