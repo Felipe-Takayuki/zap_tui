@@ -17,6 +17,11 @@ type Provider interface {
 	WriteAll(text string) error
 }
 
+// ImageProvider estende Provider com suporte opcional à leitura de imagens da área de transferência.
+type ImageProvider interface {
+	ReadImage() (data []byte, mimeType string, err error)
+}
+
 // NormalizeLineEndings substitui CRLF (\r\n) e CR (\r) por LF (\n).
 func NormalizeLineEndings(s string) string {
 	s = strings.ReplaceAll(s, "\r\n", "\n")
@@ -89,10 +94,13 @@ func isMissingUtilityErr(err error) bool {
 
 // MemoryProvider implementa Provider em memória para testes unitários isolados.
 type MemoryProvider struct {
-	mu       sync.RWMutex
-	content  string
-	readErr  error
-	writeErr error
+	mu           sync.RWMutex
+	content      string
+	readErr      error
+	writeErr     error
+	imageData    []byte
+	imageMime    string
+	imageReadErr error
 }
 
 // NewMemoryProvider cria um MemoryProvider com o conteúdo inicial informado.
@@ -140,4 +148,45 @@ func (m *MemoryProvider) Content() string {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.content
+}
+
+// SetImage armazena uma cópia da imagem e do MIME type em memória.
+func (m *MemoryProvider) SetImage(data []byte, mimeType string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(data) == 0 {
+		m.imageData = nil
+		m.imageMime = ""
+		return
+	}
+	copied := make([]byte, len(data))
+	copy(copied, data)
+	m.imageData = copied
+	if strings.TrimSpace(mimeType) == "" {
+		m.imageMime = "image/png"
+	} else {
+		m.imageMime = mimeType
+	}
+}
+
+// SetImageReadError configura o erro a ser retornado por ReadImage.
+func (m *MemoryProvider) SetImageReadError(err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.imageReadErr = err
+}
+
+// ReadImage retorna uma cópia da imagem em memória, ErrNoClipboardImage ou o erro configurado.
+func (m *MemoryProvider) ReadImage() ([]byte, string, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.imageReadErr != nil {
+		return nil, "", m.imageReadErr
+	}
+	if len(m.imageData) == 0 {
+		return nil, "", ErrNoClipboardImage
+	}
+	copied := make([]byte, len(m.imageData))
+	copy(copied, m.imageData)
+	return copied, m.imageMime, nil
 }

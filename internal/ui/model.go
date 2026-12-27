@@ -133,7 +133,15 @@ type Model struct {
 	mediaCache        *media.Cache
 	mediaOpener       media.Opener
 	mediaDownloader   func(context.Context, *db.Message) ([]byte, error)
+	mediaSender       MediaSendFunc
 	mediaDownloading  map[string]bool
+	pendingMedia      *PendingMedia
+	pickerActive      bool
+	pickerDir         string
+	pickerMode        string
+	pickerShowHidden  bool
+	pickerEntries     []components.PickerEntry
+	pickerSelectedIdx int
 	themeMode         string
 	themeFingerprint  string
 	themeWatchEnabled bool
@@ -583,10 +591,35 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.Err != nil {
 			m.status = fmt.Sprintf("Erro ao enviar: %v", msg.Err)
 		} else {
-			if strings.HasPrefix(m.status, "↩ ") || strings.HasPrefix(m.status, "Erro ao enviar:") {
+			if strings.HasPrefix(m.status, "↩ ") ||
+				strings.HasPrefix(m.status, "Erro ao enviar:") ||
+				strings.HasPrefix(m.status, "⏳ ") ||
+				strings.HasPrefix(m.status, "📎 ") ||
+				strings.HasPrefix(m.status, "📂 ") {
 				m.status = "Conectado"
 			}
-			m.handleOutgoingMessage(msg.Message)
+			if msg.Message != nil {
+				m.handleOutgoingMessage(msg.Message)
+			}
+		}
+
+	case MsgClipboardImagePasted:
+		if len(msg.Data) == 0 {
+			m.status = "Área de transferência vazia"
+		} else if m.activeChat == nil {
+			m.status = "Nenhuma conversa selecionada para anexar imagem da área de transferência"
+		} else {
+			ext := media.ExtensionForMedia(msg.MimeType, db.MediaTypeImage, msg.Data)
+			m.pickerActive = false
+			m.focus = views.FocusInput
+			cmds = append(cmds, m.input.Focus())
+			m.setPendingMedia(&PendingMedia{
+				Data:       msg.Data,
+				SourceName: "clipboard" + ext,
+				FileSize:   uint64(len(msg.Data)),
+				MediaType:  db.MediaTypeImage,
+				FromClip:   true,
+			})
 		}
 
 	case MsgClipboardPasted:
@@ -723,11 +756,43 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, m.enterSearchMode("")
 			}
 
+		case "ctrl+o":
+			if m.state == StateChat {
+				if m.pickerActive {
+					return m, m.closeMediaPicker()
+				}
+				return m, m.openMediaPicker(components.PickerModeAuto)
+			}
+
+		case "ctrl+t":
+			if m.state == StateChat && m.focus == views.FocusInput && m.pendingMedia != nil {
+				m.cyclePendingMediaType()
+				return m, nil
+			}
+
 		case "tab":
 			if m.focus == views.FocusSearch {
 				m.searchInput.Blur()
 				m.focus = views.FocusList
 				return m, nil
+			}
+			if m.pickerActive {
+				return m, nil
+			}
+			if m.focus == views.FocusInput {
+				if completed, suggestions, handled := media.CompleteMediaInput(m.input.Value()); handled {
+					m.input.SetValue(completed)
+					m.input.CursorEnd()
+					m.syncInputHeight()
+					if len(suggestions) > 1 {
+						preview := suggestions
+						if len(preview) > 5 {
+							preview = append(append([]string{}, suggestions[:5]...), fmt.Sprintf("+%d", len(suggestions)-5))
+						}
+						m.status = "📂 Sugestões: " + strings.Join(preview, ", ")
+					}
+					return m, nil
+				}
 			}
 			m.cycleFocus(1)
 			return m, nil
@@ -738,12 +803,25 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.focus = views.FocusList
 				return m, nil
 			}
+			if m.pickerActive {
+				return m, nil
+			}
 			m.cycleFocus(-1)
 			return m, nil
 
 		case "esc":
+			if m.pickerActive {
+				return m, m.closeMediaPicker()
+			}
 			if m.searchActive || m.isSearchFiltering() {
 				return m, m.exitSearchMode(true)
+			}
+			if m.pendingMedia != nil && m.focus == views.FocusInput {
+				m.clearPendingMedia()
+				if m.status != "Conectado" && !strings.HasPrefix(m.status, "Erro") && !strings.HasPrefix(m.status, "Desconectado") && !strings.HasPrefix(m.status, "Falha") {
+					m.status = "Conectado"
+				}
+				return m, nil
 			}
 			if m.replyingTo != nil && m.focus == views.FocusInput {
 				m.clearReply()
@@ -969,16 +1047,39 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 
+		case views.FocusPicker:
+			if pickerCmd := m.handlePickerKey(msg); pickerCmd != nil {
+				cmds = append(cmds, pickerCmd)
+			}
+
 		case views.FocusInput:
 			if msg.Type == tea.KeyEnter && !msg.Alt {
 				rawVal := m.input.Value()
-				if strings.TrimSpace(rawVal) != "" {
-					var val string
-					if strings.HasPrefix(strings.TrimSpace(rawVal), "/") {
-						val = strings.TrimSpace(rawVal)
-					} else {
-						val = strings.TrimRight(rawVal, " \t\r\n")
+				trimmed := strings.TrimSpace(rawVal)
+				if trimmed != "" && strings.HasPrefix(trimmed, "/") && !strings.HasPrefix(trimmed, "//") {
+					sendCmd := m.handleInputSubmit(trimmed)
+					m.input.Reset()
+					m.syncInputHeight()
+					if sendCmd != nil {
+						cmds = append(cmds, sendCmd)
 					}
+				} else if m.pendingMedia != nil {
+					caption := strings.TrimRight(rawVal, " \t\r\n")
+					if strings.HasPrefix(caption, "//") {
+						caption = strings.TrimPrefix(caption, "/")
+					}
+					if m.pendingMedia.MediaType == db.MediaTypeSticker && strings.TrimSpace(caption) != "" {
+						m.status = "Figurinhas não suportam legenda — pressione Enter sem texto ou Ctrl+T para enviar como Foto"
+					} else {
+						sendCmd := m.sendPendingMedia(caption)
+						m.input.Reset()
+						m.syncInputHeight()
+						if sendCmd != nil {
+							cmds = append(cmds, sendCmd)
+						}
+					}
+				} else if trimmed != "" {
+					val := strings.TrimRight(rawVal, " \t\r\n")
 					sendCmd := m.handleInputSubmit(val)
 					m.input.Reset()
 					m.syncInputHeight()
@@ -1040,7 +1141,7 @@ func (m *Model) View() string {
 		m.searchActive,
 		m.searchInput.View(),
 		strings.TrimSpace(m.searchInput.Value()),
-		m.replyBannerText(),
+		m.bannersText(),
 	)
 	return strings.TrimRight(view, "\n")
 }
@@ -1134,11 +1235,8 @@ func (m *Model) syncInputHeight() {
 	if lines > 4 {
 		lines = 4
 	}
-	replyLines := 0
-	if m.replyingTo != nil {
-		replyLines = 1
-	}
-	maxExtra := layout.VpHeight - 2 - replyLines
+	bannerLines := m.activeBannerCount()
+	maxExtra := layout.VpHeight - 2 - bannerLines
 	if maxExtra < 0 {
 		maxExtra = 0
 	}
@@ -1146,7 +1244,7 @@ func (m *Model) syncInputHeight() {
 		lines = 1 + maxExtra
 	}
 	m.input.SetHeight(lines)
-	m.vp.Height = layout.VpHeight - (lines - 1) - replyLines
+	m.vp.Height = layout.VpHeight - (lines - 1) - bannerLines
 	if m.vp.Height < 1 {
 		m.vp.Height = 1
 	}
@@ -1342,8 +1440,10 @@ func (m *Model) openOrMaterializeChat(target *db.Chat) tea.Cmd {
 	var loadCmd tea.Cmd
 	if idx >= 0 {
 		loadCmd = m.selectChat(idx, true)
-	} else if prevJID != existing.JID && m.replyingTo != nil {
+	} else if prevJID != existing.JID && (m.replyingTo != nil || m.pendingMedia != nil || m.pickerActive) {
 		m.replyingTo = nil
+		m.pendingMedia = nil
+		m.pickerActive = false
 		m.syncInputHeight()
 	}
 	m.focus = views.FocusInput
@@ -1412,8 +1512,10 @@ func (m *Model) selectChat(idx int, enterChat bool) tea.Cmd {
 	m.activeChat = curChats[idx]
 	chatJID := m.activeChat.JID
 
-	if prevJID != chatJID && m.replyingTo != nil {
+	if prevJID != chatJID && (m.replyingTo != nil || m.pendingMedia != nil || m.pickerActive) {
 		m.replyingTo = nil
+		m.pendingMedia = nil
+		m.pickerActive = false
 		m.syncInputHeight()
 	}
 
@@ -1475,6 +1577,21 @@ func (m *Model) triggerLoadOlderMessages() tea.Cmd {
 }
 
 func (m *Model) refreshViewport() {
+	if m.pickerActive {
+		rendered := components.RenderMediaPicker(
+			m.pickerDir,
+			m.pickerEntries,
+			m.pickerSelectedIdx,
+			m.pickerMode,
+			m.pickerShowHidden,
+			m.vp.Width,
+			m.vp.Height,
+		)
+		m.vp.SetContent(rendered)
+		m.vp.GotoTop()
+		return
+	}
+
 	if m.activeChat == nil {
 		m.vp.SetContent("Selecione uma conversa na barra lateral ou use /to <número> <mensagem>.")
 		return
@@ -1806,15 +1923,47 @@ func (m *Model) handleInputSubmit(inputVal string) tea.Cmd {
 	}
 
 	if inputVal == "/cancel" || inputVal == "/cancelar" {
+		cancelled := false
+		if m.pendingMedia != nil {
+			m.clearPendingMedia()
+			cancelled = true
+		}
 		if m.replyingTo != nil {
 			m.clearReply()
+			cancelled = true
+		}
+		if cancelled {
 			if m.status != "Conectado" && !strings.HasPrefix(m.status, "Erro") && !strings.HasPrefix(m.status, "Desconectado") && !strings.HasPrefix(m.status, "Falha") {
 				m.status = "Conectado"
 			}
 		} else {
-			m.status = "Nenhuma resposta ativa para cancelar"
+			m.status = "Nenhuma resposta ativa ou anexo pendente para cancelar"
 		}
 		return nil
+	}
+
+	if matchSlashCommand(inputVal, "/img", "/image", "/foto", "/photo") {
+		return m.handleSendMediaCommand(inputVal, components.PickerModeImage)
+	}
+
+	if matchSlashCommand(inputVal, "/sticker", "/fig", "/figurinha", "/stk") {
+		return m.handleSendMediaCommand(inputVal, components.PickerModeSticker)
+	}
+
+	if matchSlashCommand(inputVal, "/video", "/vid") {
+		return m.handleSendMediaCommand(inputVal, components.PickerModeVideo)
+	}
+
+	if matchSlashCommand(inputVal, "/gif") {
+		return m.handleSendMediaCommand(inputVal, components.PickerModeGIF)
+	}
+
+	if matchSlashCommand(inputVal, "/attach", "/send", "/enviar", "/anexar") {
+		return m.handleSendMediaCommand(inputVal, components.PickerModeAuto)
+	}
+
+	if matchSlashCommand(inputVal, "/clip", "/colar-midia") {
+		return m.handleClipCommand(inputVal)
 	}
 
 	if inputVal == "/r" || inputVal == "/reply" || inputVal == "/responder" ||
@@ -1847,7 +1996,7 @@ func (m *Model) handleInputSubmit(inputVal string) tea.Cmd {
 	}
 
 	if inputVal == "/help" || inputVal == "/ajuda" || inputVal == "/?" {
-		m.status = "Comandos: Ctrl+R reconectar (/reconnect) | Ctrl+F buscar | /theme [system|whatsapp|list|<nome>] | /ver [N|r] (/open) ou 'o' no histórico | /r [N|r] [msg] | /cancel | /copy [N|r] | /to <núm> <msg> | /find <termo> | /archive | /unarchive | /name <novo nome> | /more (/reload) | /new <núm> | /clear"
+		m.status = "Comandos: Ctrl+O ou /attach (/img <arq> [leg] | /sticker <arq|N|r> | /video <arq> [leg] | /gif <arq> | /clip) | Ctrl+R reconectar (/reconnect) | Ctrl+F buscar | /theme [system|whatsapp|list|<nome>] | /ver [N|r] (/open) ou 'o' no histórico | /r [N|r] [msg] | /cancel | /copy [N|r] | /to <núm> <msg> | /find <termo> | /archive | /unarchive | /name <novo nome> | /more (/reload) | /new <núm> | /clear"
 		return nil
 	}
 
@@ -2245,6 +2394,16 @@ func (m *Model) pasteClipboardCmd(forSearch bool) tea.Cmd {
 			return MsgClipboardPasted{ForSearch: forSearch, Err: fmt.Errorf("área de transferência indisponível")}
 		}
 		text, err := provider.ReadAll()
+		if !forSearch && (err != nil || text == "") {
+			if imgProvider, ok := provider.(clipboard.ImageProvider); ok {
+				if imgData, imgMime, imgErr := imgProvider.ReadImage(); imgErr == nil && len(imgData) > 0 {
+					return MsgClipboardImagePasted{
+						Data:     imgData,
+						MimeType: imgMime,
+					}
+				}
+			}
+		}
 		return MsgClipboardPasted{
 			Text:      text,
 			ForSearch: forSearch,

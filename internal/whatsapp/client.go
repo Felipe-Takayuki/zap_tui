@@ -688,12 +688,10 @@ func (c *Client) handleIncomingMessage(evt *events.Message) {
 	c.dispatch(MsgNewMessage{Message: msg})
 }
 
-// BuildOutgoingWhatsAppMessage constrói o payload waE2E.Message para envio normal ou resposta citada.
-func BuildOutgoingWhatsAppMessage(text string, to types.JID, myID *types.JID, replyTo *db.Message) *waE2E.Message {
+// BuildReplyContextInfo constrói o ContextInfo para responder citando replyTo (retorna nil se replyTo for nil ou sem ID).
+func BuildReplyContextInfo(to types.JID, myID *types.JID, replyTo *db.Message) *waE2E.ContextInfo {
 	if replyTo == nil || strings.TrimSpace(replyTo.ID) == "" {
-		return &waE2E.Message{
-			Conversation: proto.String(text),
-		}
+		return nil
 	}
 
 	participantJID := ""
@@ -722,6 +720,18 @@ func BuildOutgoingWhatsAppMessage(text string, to types.JID, myID *types.JID, re
 		ctxInfo.Participant = proto.String(participantJID)
 	}
 
+	return ctxInfo
+}
+
+// BuildOutgoingWhatsAppMessage constrói o payload waE2E.Message para envio normal ou resposta citada.
+func BuildOutgoingWhatsAppMessage(text string, to types.JID, myID *types.JID, replyTo *db.Message) *waE2E.Message {
+	ctxInfo := BuildReplyContextInfo(to, myID, replyTo)
+	if ctxInfo == nil {
+		return &waE2E.Message{
+			Conversation: proto.String(text),
+		}
+	}
+
 	return &waE2E.Message{
 		ExtendedTextMessage: &waE2E.ExtendedTextMessage{
 			Text:        proto.String(text),
@@ -733,6 +743,25 @@ func BuildOutgoingWhatsAppMessage(text string, to types.JID, myID *types.JID, re
 // SendMessage envia uma mensagem de texto pelo whatsmeow e salva no banco local
 func (c *Client) SendMessage(to types.JID, text string) (*db.Message, error) {
 	return c.SendReply(to, text, nil)
+}
+
+func (c *Client) resolveOutgoingReplyFields(to types.JID, replyTo *db.Message) (replyToID, replyToSender, replyToText string) {
+	if replyTo != nil && strings.TrimSpace(replyTo.ID) != "" {
+		replyToID = replyTo.ID
+		replyToText = replyTo.Text
+		if replyTo.IsFromMe {
+			replyToSender = "Você"
+		} else if replyTo.SenderName != "" {
+			replyToSender = replyTo.SenderName
+		} else if replyTo.SenderJID != "" {
+			if parsed, parseErr := types.ParseJID(replyTo.SenderJID); parseErr == nil {
+				replyToSender = c.ResolveContactName(parsed)
+			}
+		} else if to.Server != types.GroupServer {
+			replyToSender = c.ResolveContactName(to)
+		}
+	}
+	return replyToID, replyToSender, replyToText
 }
 
 // SendReply envia uma mensagem de texto (opcionalmente citando replyTo) pelo whatsmeow e salva no banco local
@@ -759,22 +788,7 @@ func (c *Client) SendReply(to types.JID, text string, replyTo *db.Message) (*db.
 		myJID = c.cli.Store.ID.String()
 	}
 
-	var replyToID, replyToSender, replyToText string
-	if replyTo != nil && strings.TrimSpace(replyTo.ID) != "" {
-		replyToID = replyTo.ID
-		replyToText = replyTo.Text
-		if replyTo.IsFromMe {
-			replyToSender = "Você"
-		} else if replyTo.SenderName != "" {
-			replyToSender = replyTo.SenderName
-		} else if replyTo.SenderJID != "" {
-			if parsed, parseErr := types.ParseJID(replyTo.SenderJID); parseErr == nil {
-				replyToSender = c.ResolveContactName(parsed)
-			}
-		} else if to.Server != types.GroupServer {
-			replyToSender = c.ResolveContactName(to)
-		}
-	}
+	replyToID, replyToSender, replyToText := c.resolveOutgoingReplyFields(to, replyTo)
 
 	msg := &db.Message{
 		ID:            resp.ID,

@@ -19,6 +19,7 @@ const (
 	FocusMessages
 	FocusInput
 	FocusSearch
+	FocusPicker
 )
 
 // RenderChatView renderiza a tela principal com layout dividido (chats à esquerda, histórico e input à direita)
@@ -88,20 +89,25 @@ func RenderChatView(
 	inputBox := inputStyle.Width(layout.RightWidth - 4).Height(inputHeight).MaxHeight(inputHeight + 2).Render(inputView)
 
 	// Painel direito montado
-	var rightBodyContent string
+	rightParts := []string{rightHeader, vpView}
 	if strings.TrimSpace(replyBannerText) != "" {
-		replyBanner := styles.ReplyBannerStyle.
-			Width(layout.RightWidth - 2).
-			MaxWidth(layout.RightWidth - 2).
-			Height(1).
-			MaxHeight(1).
-			Render(replyBannerText)
-		rightBodyContent = lipgloss.JoinVertical(lipgloss.Left, rightHeader, vpView, replyBanner, inputBox)
-	} else {
-		rightBodyContent = lipgloss.JoinVertical(lipgloss.Left, rightHeader, vpView, inputBox)
+		for _, line := range strings.Split(replyBannerText, "\n") {
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			replyBanner := styles.ReplyBannerStyle.
+				Width(layout.RightWidth - 2).
+				MaxWidth(layout.RightWidth - 2).
+				Height(1).
+				MaxHeight(1).
+				Render(line)
+			rightParts = append(rightParts, replyBanner)
+		}
 	}
+	rightParts = append(rightParts, inputBox)
+	rightBodyContent := lipgloss.JoinVertical(lipgloss.Left, rightParts...)
 	rightPanelStyle := styles.ChatViewPanelStyle
-	if focus == FocusMessages {
+	if focus == FocusMessages || focus == FocusPicker {
 		rightPanelStyle = styles.ChatViewPanelFocusStyle
 	}
 	rightView := rightPanelStyle.Width(layout.RightWidth - 2).Height(layout.BodyHeight - 2).MaxHeight(layout.BodyHeight).Render(rightBodyContent)

@@ -42,6 +42,9 @@ zap_tui/
 │   └── zap_tui/
 │       └── main.go                  # Ponto de entrada e bootstrap da aplicação
 ├── internal/
+│   ├── clipboard/
+│   │   ├── clipboard.go             # Leitura/escrita de texto na área de transferência
+│   │   └── image.go                 # Leitura de imagens/screenshots da área de transferência
 │   ├── config/
 │   │   └── config.go                # Flags de inicialização e configurações
 │   ├── db/
@@ -49,18 +52,22 @@ zap_tui/
 │   │   ├── store.go                 # Gerenciamento SQLite local com WAL
 │   │   └── store_test.go            # Testes de persistência
 │   ├── media/
+│   │   ├── args.go                  # Parsing de caminhos, legendas, ~/, aspas e file://
 │   │   ├── cache.go                 # Cache local persistente de mídias
 │   │   ├── webp.go                  # Decodificação de WebP (figurinhas estáticas/animadas)
+│   │   ├── prepare.go               # Conversão e preparação de imagens, figurinhas, vídeos e GIFs
 │   │   ├── thumbnail.go             # Renderização de miniaturas ANSI TrueColor half-block
 │   │   └── opener.go                # Abertura isolada em visualizador/player externo
 │   ├── whatsapp/
 │   │   ├── client.go                # Gerenciador de conexão whatsmeow e envio
+│   │   ├── media_send.go            # Upload e envio de imagens, figurinhas, vídeos e GIFs
 │   │   ├── events.go                # Tipos de mensagens desacopladas para a UI
 │   │   ├── logger.go                # Logger em arquivo (evita poluir o stdout)
 │   │   ├── qr.go                    # Formatador de QR Code em blocos ANSI
 │   │   └── client_test.go           # Testes unitários de parsing de JID/telefone
 │   └── ui/
 │       ├── model.go                 # Modelo central do Bubble Tea (Update/View)
+│       ├── media_send.go            # Fluxo de anexo pendente, seletor e envio de mídias
 │       ├── styles/
 │       │   ├── styles.go            # Estilos Lipgloss dinâmicos e gerenciamento de tema
 │       │   ├── palette.go           # Paletas de cores, presets e cálculo de contraste WCAG
@@ -69,6 +76,7 @@ zap_tui/
 │       │   ├── header.go            # Barra superior (status de conexão e usuário)
 │       │   ├── footer.go            # Rodapé com legenda de atalhos
 │       │   ├── chat_list.go         # Coluna lateral com resumo de conversas e badges
+│       │   ├── media_picker.go      # Seletor interativo de arquivos de mídia na TUI
 │       │   └── message_view.go      # Renderizador de balões de mensagens (enviadas/recebidas)
 │       └── views/
 │           ├── qr_view.go           # Tela de autenticação por QR Code
@@ -85,6 +93,9 @@ zap_tui/
 ### 1. Pré-requisitos
 - Go 1.21 ou superior instalado.
 - Terminal compatível com caracteres Unicode e cores ANSI (ex: Kitty, Alacritty, WezTerm, iTerm2, GNOME Terminal, Windows Terminal).
+- Dependências opcionais do sistema:
+  - **`ffmpeg` / `ffprobe`** (opcional): recomendado para geração de miniaturas e duração de vídeos, envio de GIFs (conversão automática `.gif` → `.mp4`) e conversão automática de PNG/JPEG/GIF/MP4 para figurinhas WebP 512×512 (figurinhas `.webp` já prontas funcionam sem ferramentas externas).
+  - **`wl-paste`** (Wayland) ou **`xclip`** (X11) / **`pngpaste`** (macOS) (opcional): para colar prints/imagens diretamente da área de transferência (`Ctrl+V` / `/clip`).
 
 ### 2. Clonar ou Acessar o Repositório
 ```bash
@@ -134,6 +145,12 @@ go build -o zap_tui ./cmd/zap_tui
   - Miniaturas coloridas inline (ANSI TrueColor half-block) renderizadas diretamente dentro dos balões de conversa, com transparência alfa integrada para figurinhas.
   - Download sob demanda com cache persistente em `~/.zap_tui/media/`.
   - Abertura isolada em visualizador/player externo (`feh`/`imv`/`xdg-open` para imagens e figurinhas estáticas; `mpv`/`ffplay`/`xdg-open` com loop para figurinhas animadas, GIFs e vídeos; personalizável via `ZAP_IMAGE_VIEWER` e `ZAP_VIDEO_PLAYER`).
+- **📤 Envio de Imagens, Figurinhas e Vídeos/GIFs**:
+  - Envio direto por comandos (`/img`, `/sticker`, `/video`, `/gif`, `/attach`, `/clip`) com suporte a legendas, respostas citadas, caminhos com espaços/aspas, `~/` e arrastar-e-soltar (`file://`).
+  - Seletor interativo de arquivos na TUI (`Ctrl+O` ou comandos sem caminho) e banner de anexo pendente com alternância de tipo (`Ctrl+T` entre Foto, Figurinha, Vídeo e GIF).
+  - Colagem de imagens/screenshots da área de transferência via `Ctrl+V` ou `/clip` (e `/sticker --clip`).
+  - Conversão automática para figurinhas WebP 512×512 (estáticas ou animadas), inclusive convertendo mídias recebidas na conversa com `/sticker r` ou `/sticker <N>`.
+  - Autocomplete de caminhos com `Tab` ao digitar comandos de mídia e salvamento automático no cache local para prévia ANSI imediata.
 - **📋 Cópia e Colagem de Mensagens (Multilinha)**:
   - Seleção nativa com o mouse liberada no terminal, comando `/copy [N|r]` para copiar o texto limpo de mensagens para a área de transferência (Wayland/X11/macOS/Windows/OSC52), e colagem via `Ctrl + V` ou `Ctrl + Shift + V` preservando múltiplas linhas.
 - **↩️ Respostas Citadas (Quoted Replies)**:
@@ -161,7 +178,7 @@ go build -o zap_tui ./cmd/zap_tui
 ### Teclado
 | Tecla | Ação |
 |---|---|
-| `Tab` | Alterna o foco sequencialmente: **Lista de Conversas** ➔ **Campo de Mensagem** ➔ **Histórico** |
+| `Tab` | Alterna o foco sequencialmente: **Lista de Conversas** ➔ **Campo de Mensagem** ➔ **Histórico**. Quando o campo inicia com comando de mídia (`/img `, `/sticker `, `/video `, `/attach `, etc.), faz autocomplete de caminhos |
 | `Shift + Tab` | Alterna o foco na ordem inversa |
 | `←` / `→` ou `h` / `l` | Alterna entre as 4 abas (**Contatos**, **Grupos**, **Todos**, **Arquivados**) |
 | `1`, `2`, `3`, `4` | Pula diretamente para a aba **1: Contatos**, **2: Grupos**, **3: Todos** ou **4: Arquivados** |
@@ -169,8 +186,10 @@ go build -o zap_tui ./cmd/zap_tui
 | `r` | No histórico de mensagens: recarrega mensagens anteriores (do SQLite local e sob demanda do celular) |
 | `Enter` | Na lista: abre a conversa selecionada. No histórico (`FocusMessages`): `↑`/`↓` destaca mensagens e `Enter` inicia uma resposta citada. No campo de texto: envia a mensagem ou comando |
 | `o`, `Espaço` ou `v` | No histórico (`FocusMessages`): baixa (se ainda não estiver em cache) e abre a imagem, figurinha ou vídeo selecionado no visualizador externo |
+| `Ctrl + O` | Abre o seletor interativo de arquivos de mídia (no seletor: `↑`/`↓` navega, `Enter` abre pasta/anexa, `Backspace`/`←` sobe nível, `t` alterna modo, `.` ocultos, `Esc` fecha) |
+| `Ctrl + T` | Quando há anexo pendente no campo de mensagem, alterna o modo de envio (`Foto` ⇄ `Figurinha` ou `Vídeo` ⇄ `GIF` ⇄ `Figurinha`) |
 | `Alt + Enter` ou `Ctrl + J` | Insere uma quebra de linha manual no campo de mensagem |
-| `Ctrl + V` / `Ctrl + Shift + V` | Cola texto da área de transferência preservando quebras de linha (foca automaticamente o campo de mensagem ou cola na busca se ela estiver ativa) |
+| `Ctrl + V` / `Ctrl + Shift + V` | Cola texto (preservando quebras de linha) ou imagens/screenshots da área de transferência como anexo pendente (foca automaticamente o campo de mensagem ou cola na busca se ela estiver ativa) |
 | `/` (na lista ou histórico) / `Ctrl + F` (global) | Abre a barra de busca interativa de contatos por nome na barra lateral |
 | `Esc` | Cancela o modo resposta quando ativo, limpa/fecha a busca ou retorna o foco diretamente para a lista de conversas |
 | `Ctrl + R` | Reconecta manualmente o WebSocket do WhatsApp (ou gera novo QR Code na tela de login) |
@@ -187,8 +206,14 @@ go build -o zap_tui ./cmd/zap_tui
 | `/name <novo nome>` | Define um apelido/nome personalizado para a conversa ativa | `/name Paul Fatec` |
 | `/copy [N|r]` ou `/cp [N|r]` | Copia o texto limpo da última mensagem (`/copy`), da N-ésima mais recente (`/copy 2`) ou da última recebida (`/copy r`) | `/copy` ou `/copy 2` ou `/copy r` |
 | `/ver [N|r]` (ou `/open`, `/abrir`, `/view`, `/media`) | Abre a última mídia da conversa (`/ver`), a última mídia recebida (`/ver r`) ou a N-ésima mensagem mais recente (`/ver 2`) no visualizador externo | `/ver` ou `/ver r` ou `/ver 2` |
+| `/img [caminho\|clip] [legenda]` (ou `/image`, `/foto`, `/photo`) | Envia uma imagem do disco ou da área de transferência (`clip`), ou abre o seletor interativo se omitido o caminho | `/img ~/foto.png Olha isso` |
+| `/sticker [caminho\|clip\|N\|r]` (ou `/fig`, `/figurinha`, `/stk`) | Envia uma figurinha WebP 512×512 (convertendo PNG/JPEG/GIF/MP4 automaticamente), da área de transferência (`clip`) ou de uma mídia recebida na conversa (`r`/`N`) | `/sticker ~/meme.png` ou `/sticker r` |
+| `/video [caminho] [legenda]` (ou `/vid`) | Envia um vídeo com suporte a legenda e resposta citada, ou abre o seletor interativo se omitido o caminho | `/video ~/clipe.mp4 Confira` |
+| `/gif [caminho] [legenda]` | Envia um GIF animado (convertendo `.gif` → `.mp4` automaticamente quando `ffmpeg` estiver disponível) | `/gif ~/reacao.gif` |
+| `/attach [caminho\|clip] [legenda]` (ou `/send`, `/enviar`, `/anexar`) | Anexa/envia mídia detectando automaticamente o tipo pelo arquivo ou abre o seletor interativo se omitido o caminho | `/attach ~/Downloads/foto.jpg` |
+| `/clip [legenda]` (ou `/colar-midia`) | Envia a imagem/screenshot atual da área de transferência com legenda opcional | `/clip Print do erro` |
 | `/r [N|r] [msg]` (ou `/reply`, `/responder`) | Responde citando a última mensagem (`/r`), a N-ésima mais recente (`/r 2`) ou a última recebida (`/r r`), opcionalmente já enviando `[msg]` | `/r Olá!` ou `/r 2 concordo` ou `/r r` |
-| `/cancel` ou `/cancelar` | Cancela o modo de resposta citada ativo | `/cancel` |
+| `/cancel` ou `/cancelar` | Cancela o modo de resposta citada e/ou o anexo pendente ativo | `/cancel` |
 | `/more`, `/load` ou `/reload` | Carrega mensagens anteriores do histórico local e, ao atingir o limite local, solicita automaticamente mensagens mais antigas ao celular via WhatsApp (`ON_DEMAND`) | `/more` ou `/reload` |
 | `/reconnect` ou `/reconectar` | Força a reconexão do WebSocket com os servidores do WhatsApp | `/reconnect` |
 | `/theme [system\|whatsapp\|whatsapp-light\|list\|<nome>]` ou `/tema` | Consulta o tema atual, lista os temas disponíveis ou alterna entre o acompanhamento automático do sistema, presets clássicos do WhatsApp e temas instalados do Omarchy | `/theme system` ou `/theme list` |
